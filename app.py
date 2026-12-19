@@ -22,7 +22,7 @@ with st.sidebar:
 # repeatedly hit Kalshi's public API.
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch():
-    return KalshiClient().get_open_markets(max_pages=2)
+    return KalshiClient().get_open_markets(max_pages=10)
 
 if refresh:
     st.info("Market snapshots are cached for five minutes to protect the Kalshi API.")
@@ -47,7 +47,10 @@ a,b,c,d=st.columns(4)
 a.metric("Open markets",f"{len(df):,}"); b.metric("Filtered",f"{len(view):,}")
 c.metric("Categories",f"{df.category.nunique():,}"); d.metric("Pending approvals",pending)
 st.subheader("All-category market scanner")
-st.caption("Market-list responses may be cached by Kalshi. Verify current order-book prices before any decision.")
+st.caption("Categories are joined from Kalshi's series catalog. This snapshot scans up to 2,000 open markets; the full catalog may contain more. Verify current order-book prices before any decision.")
+category_counts = view["category"].value_counts().rename_axis("Category").reset_index(name="Markets")
+st.subheader("Markets by category")
+st.dataframe(category_counts, use_container_width=True, hide_index=True)
 st.dataframe(view[["ticker","title","category","yes_bid","yes_ask","no_bid","no_ask",
                    "spread_cents","volume_24h","open_interest","close_time"]],
              use_container_width=True,hide_index=True,

@@ -49,3 +49,8 @@ The dashboard caches market snapshots for five minutes, fetches at most two
 temporary 5xx responses with backoff. If Kalshi continues returning 429, wait
 several minutes rather than repeatedly refreshing. Application logs include
 rate-limit and request-failure diagnostics.
+
+
+## Category coverage update
+
+The scanner now fetches up to 10 pages (2,000 open markets) and joins each market to Kalshi's public `/series` catalog to obtain its authoritative series category. The category summary shows the distribution within the fetched snapshot. This is a bounded scan, not a guarantee that every open market on Kalshi has been loaded; pagination can be increased later if needed, subject to API rate limits.

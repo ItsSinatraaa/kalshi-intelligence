@@ -58,3 +58,23 @@ def get_market_snapshot():
     if not row: return None, []
     try: return row["saved"], json.loads(row["payload"])
     except (ValueError, TypeError): return None, []
+
+
+def save_collector_status(status):
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL)""")
+        c.execute("""INSERT INTO collector_state(id,state,checked,message,cooldown_until)
+            VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+            checked=excluded.checked,message=excluded.message,cooldown_until=excluded.cooldown_until""",
+            (status.get("state", "idle"), status.get("checked"), status.get("message", ""), status.get("cooldown_until", 0)))
+
+
+def get_collector_status():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL)""")
+        row = c.execute("SELECT * FROM collector_state WHERE id=1").fetchone()
+    return dict(row) if row else None

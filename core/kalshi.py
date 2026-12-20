@@ -56,21 +56,71 @@ class KalshiClient:
             return response
         raise RuntimeError("Kalshi request ended without a response")
 
-    def get_open_markets(self, max_pages=2):
-        """Fetch a bounded number of pages to avoid exhausting the API limit."""
+    def get_series_categories(self):
+        """Return Kalshi's authoritative series-to-category mapping."""
+        response = self._get(f"{BASE_URL}/series", timeout=(5, 40))
+        series_items = response.json().get("series", [])
+        mapping = {}
+        for item in series_items:
+            ticker = item.get("ticker")
+            if not ticker:
+                continue
+            categories = item.get("categories") or []
+            primary = item.get("category")
+            if primary:
+                mapping[ticker] = primary
+            elif categories:
+                mapping[ticker] = categories[0]
+        logger.info("Loaded %s Kalshi series category mappings", len(mapping))
+        return mapping
+
+    def get_open_markets(self, max_pages=10):
+        """Fetch multiple pages, then enrich markets using series metadata."""
         found, cursor = {}, None
         for page in range(max_pages):
             params = {"status": "open", "limit": 200}
-            if cursor: params["cursor"] = cursor
+            if cursor:
+                params["cursor"] = cursor
             response = self._get(f"{BASE_URL}/markets", params=params, timeout=(5, 25))
             payload = response.json()
             markets = payload.get("markets", [])
             for market in markets:
-                if market.get("ticker"): found[market["ticker"]] = market
+                if market.get("ticker"):
+                    found[market["ticker"]] = market
             cursor = payload.get("cursor")
             logger.info("Kalshi page %s/%s loaded; page_markets=%s; unique_markets=%s; has_next=%s", page+1, max_pages, len(markets), len(found), bool(cursor))
-            if not cursor: break
-            time.sleep(0.5)
+            if not cursor:
+                break
+            time.sleep(1.0)
+
+        # Kalshi classifies markets at the series level. Market payloads may
+        # omit series_ticker, and some series tickers themselves contain
+        # hyphens, so splitting event_ticker at the first hyphen is unsafe.
+        categories = self.get_series_categories()
+        series_tickers = sorted(categories, key=len, reverse=True)
+        matched = 0
+        for market in found.values():
+            series_ticker = market.get("series_ticker") or ""
+            if not series_ticker:
+                event_ticker = market.get("event_ticker") or ""
+                market_ticker = market.get("ticker") or ""
+                # Match the longest known series prefix against the event or
+                # market ticker. Series tickers are the authoritative join key.
+                for candidate in series_tickers:
+                    if (event_ticker == candidate or event_ticker.startswith(candidate + "-")
+                            or market_ticker == candidate or market_ticker.startswith(candidate + "-")):
+                        series_ticker = candidate
+                        break
+            category = categories.get(series_ticker)
+            if not category:
+                category = market.get("category")
+            if category:
+                market["category"] = category
+                matched += 1
+            else:
+                market["category"] = "Uncategorized"
+        logger.info("Category enrichment complete: matched=%s total=%s series_catalog=%s",
+                    matched, len(found), len(categories))
         return list(found.values())
 
     def get_orderbook(self, ticker, depth=10):

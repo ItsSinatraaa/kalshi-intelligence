@@ -3,7 +3,7 @@ from decimal import Decimal
 from core.config import KALSHI_ENV, BASE_URL
 from core.kalshi import KalshiClient
 from core.analytics import market_row, evaluate
-from core.storage import init, log_scan, add_proposal, decide, get_proposals, get_scans
+from core.storage import init, log_scan, add_proposal, decide, get_proposals, get_scans, save_market_snapshot, get_market_snapshot
 from core.discord_alerts import notify
 
 st.set_page_config(page_title="Kalshi Intelligence",page_icon="📈",layout="wide")
@@ -22,21 +22,29 @@ with st.sidebar:
 # repeatedly hit Kalshi's public API.
 @st.cache_data(ttl=300, show_spinner=False)
 def fetch():
-    return KalshiClient().get_open_markets(max_pages=10)
+    return KalshiClient().get_open_markets(max_pages=5)
 
 if refresh:
     st.info("Market snapshots are cached for five minutes to protect the Kalshi API.")
 try:
-    with st.spinner("Loading open Kalshi markets..."): raw=fetch()
+    with st.spinner("Loading open Kalshi markets..."):
+        raw=fetch()
+    save_market_snapshot(raw)
+    st.success("Market data connected · live snapshot retrieved")
 except Exception as e:
     import logging
     logging.getLogger(__name__).exception("Market-data load failed")
-    st.error(f"Kalshi request failed: {e}")
-    if "429" in str(e):
-        st.warning("Kalshi is rate-limiting requests. Wait several minutes before trying again. The app now uses a five-minute cache and bounded retries.")
+    saved_at, cached_raw = get_market_snapshot()
+    if cached_raw:
+        raw=cached_raw
+        st.warning(f"Kalshi is temporarily unavailable ({type(e).__name__}). Showing the last saved market snapshot from {saved_at}. Prices may be stale; verify them before making any decision.")
     else:
-        st.info("Public market data requires no API key. Check Render Application Logs for details.")
-    st.stop()
+        st.error(f"Kalshi request failed: {e}")
+        if "429" in str(e):
+            st.warning("Both available Kalshi production hosts are rate-limiting this server. No market snapshot has been saved yet. Wait before retrying.")
+        else:
+            st.info("Public market data requires no API key. Check Render Application Logs for details.")
+        st.stop()
 
 df=pd.DataFrame([market_row(m) for m in raw])
 if df.empty: st.warning("No open markets returned."); st.stop()
@@ -47,7 +55,7 @@ a,b,c,d=st.columns(4)
 a.metric("Open markets",f"{len(df):,}"); b.metric("Filtered",f"{len(view):,}")
 c.metric("Categories",f"{df.category.nunique():,}"); d.metric("Pending approvals",pending)
 st.subheader("All-category market scanner")
-st.caption("Categories are joined from Kalshi's series catalog. This snapshot scans up to 2,000 open markets; the full catalog may contain more. Verify current order-book prices before any decision.")
+st.caption("Categories are joined from Kalshi's series catalog. This snapshot scans up to 500 open markets; the full catalog may contain more. Verify current order-book prices before any decision.")
 category_counts = view["category"].value_counts().rename_axis("Category").reset_index(name="Markets")
 st.subheader("Markets by category")
 st.dataframe(category_counts, use_container_width=True, hide_index=True)

@@ -1,56 +1,33 @@
-# Kalshi Market Intelligence — cloud starter
+# Kalshi Market Intelligence
 
-Research dashboard for Kalshi public markets, manual probability-based EV calculations, proposal approvals, SQLite history, and optional Discord alerts.
+A Streamlit market-research dashboard with a deliberately conservative public-data collector and a paper-trade approval queue.
 
-## Boundaries
-This package does not place live orders. "Approve for PAPER tracking" is only a journal decision. It does not independently predict outcomes. The user supplies a probability estimate and supporting evidence. Fee calculations are generic estimates and must be checked against the current market-specific fee schedule.
+## Safety and scope
+- **No live orders:** this project contains no live order placement or account-trading methods.
+- **Approval is paper-only:** approving a proposal does not send an order to Kalshi.
+- **No forecasting:** the user supplies an independent YES probability and evidence.
+- **$250 simulation guardrails:** $5 maximum estimated loss per proposal, $15 absolute position-cost ceiling, and $50 maximum approved paper exposure. For a purchased binary contract, the full purchase cost plus fees can be lost, so the $5 loss cap is the tighter rule.
+- Fee calculations are generic estimates. Verify current Kalshi fees, rules, order-book depth, and prices independently.
 
-## Local Windows setup
-Use Python 3.12 for the cloud image and broad dependency compatibility. Your Python 3.15 install can remain.
-```powershell
-py -3.12 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
+## Market-data behavior
+- One market page (up to 100 markets) plus one series-category request per scheduled collection.
+- Collection runs in the web service's background thread every 15 minutes.
+- Streamlit reruns read the SQLite snapshot; they do not call Kalshi.
+- HTTP 429 triggers a cooldown of one hour by default, or the longer server-provided `Retry-After` value. The refresh button cannot bypass an active rate-limit cooldown.
+- The dashboard clearly indicates when it is showing an older snapshot.
+
+## Deploy on Render
+The included `render.yaml` configures a Docker web service and a 1 GB persistent disk mounted at `/app/data`. The database path is `/app/data/kalshi_intelligence.db`. The service is configured for production public market data (`KALSHI_ENV=prod`). Keep the persistent disk attached when deploying updates; deleting or replacing it can remove saved proposals and snapshots.
+
+Set `DISCORD_WEBHOOK_URL` in Render's environment settings if Discord notifications are wanted. Never commit webhook URLs or other secrets to GitHub.
+
+## Local run
+```bash
+python -m venv .venv
+# Windows: .venv\Scripts\activate
+# macOS/Linux: source .venv/bin/activate
 pip install -r requirements.txt
 streamlit run app.py
 ```
-If Python 3.12 is not installed, install it from https://www.python.org/downloads/.
 
-## Render cloud deployment
-1. Create a private GitHub repository and upload the contents of this folder.
-2. Connect GitHub to Render.
-3. Choose New > Blueprint and select the repository. Render reads `render.yaml`.
-4. The blueprint provisions a Docker web service and persistent disk for the SQLite journal.
-5. Add `DISCORD_WEBHOOK_URL` in Render Environment settings. Never commit the webhook URL.
-6. Deploy and open the provided Render URL.
-
-The selected Render service and disk may incur charges. Confirm current pricing. An always-on service is preferable for notifications; free services may sleep.
-
-## Discord
-Create an incoming webhook in a private Discord channel and add its URL as Render environment variable `DISCORD_WEBHOOK_URL`. Treat it as a password.
-
-## Kalshi environment
-Default is `KALSHI_ENV=demo`. Public market-data calls do not require an API key. This project intentionally has no authenticated order-submission implementation and does not need your private key.
-
-## References
-- https://docs.kalshi.com/welcome
-- https://docs.kalshi.com/getting_started/making_your_first_request
-- https://docs.kalshi.com/api-reference/market/get-markets
-- https://docs.kalshi.com/api-reference/market/get-market-orderbook
-
-## Before live trading is ever added
-A separate implementation and test phase is required for Kalshi RSA-PSS authentication, demo order submission/cancellation, fresh order-book checks, expiring approvals, duplicate prevention, rate-limit handling, audit logs, hard loss/exposure limits, and an independent live-trading kill switch.
-
-
-## API rate-limit protection
-
-The dashboard caches market snapshots for five minutes, fetches at most two
-200-market pages per refresh, spaces page requests, and retries HTTP 429 and
-temporary 5xx responses with backoff. If Kalshi continues returning 429, wait
-several minutes rather than repeatedly refreshing. Application logs include
-rate-limit and request-failure diagnostics.
-
-
-## Category coverage update
-
-The scanner now fetches up to 10 pages (2,000 open markets) and joins each market to Kalshi's public `/series` catalog to obtain its authoritative series category. The category summary shows the distribution within the fetched snapshot. This is a bounded scan, not a guarantee that every open market on Kalshi has been loaded; pagination can be increased later if needed, subject to API rate limits.
+The local database defaults to `data/kalshi_intelligence.db`. Override `DATABASE_PATH` if needed.

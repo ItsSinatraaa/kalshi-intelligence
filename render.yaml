@@ -13,6 +13,6 @@ services:
       - key: DATABASE_PATH
         value: /app/data/kalshi_intelligence.db
       - key: KALSHI_ENV
-        value: demo
+        value: prod
       - key: DISCORD_WEBHOOK_URL
         sync: false

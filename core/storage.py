@@ -1,4 +1,4 @@
-import os, sqlite3
+import os, sqlite3, json
 from datetime import datetime, timezone
 from .config import DATABASE_PATH
 
@@ -17,6 +17,8 @@ def init():
         max_cost REAL, rationale TEXT, status TEXT DEFAULT 'PENDING', decision TEXT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS scans(
         id INTEGER PRIMARY KEY, scanned TEXT, count INTEGER, environment TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS market_snapshot(
+        id INTEGER PRIMARY KEY CHECK (id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
 
 def log_scan(count, env):
     with db() as c: c.execute("INSERT INTO scans(scanned,count,environment) VALUES(?,?,?)",
@@ -41,3 +43,18 @@ def get_proposals():
 
 def get_scans():
     with db() as c: return [dict(x) for x in c.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 30")]
+
+
+def save_market_snapshot(markets):
+    """Persist last successful public market snapshot in the app database."""
+    payload=json.dumps(markets, separators=(",", ":"))
+    with db() as c:
+        c.execute("INSERT INTO market_snapshot(id,saved,payload) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload",
+                  (datetime.now(timezone.utc).isoformat(), payload))
+
+def get_market_snapshot():
+    with db() as c:
+        row=c.execute("SELECT saved,payload FROM market_snapshot WHERE id=1").fetchone()
+    if not row: return None, []
+    try: return row["saved"], json.loads(row["payload"])
+    except (ValueError, TypeError): return None, []

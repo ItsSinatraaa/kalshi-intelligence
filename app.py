@@ -5,7 +5,8 @@ from datetime import datetime, timezone
 from core.config import KALSHI_ENV, BASE_URL
 from core.analytics import market_row, evaluate
 from core.storage import (init, log_scan, add_proposal, decide, get_proposals,
-                          get_scans, get_market_snapshot, get_collector_status)
+                          get_scans, get_market_snapshot, get_collector_status,
+                          get_multivariate_market_snapshot)
 from core.collector import start_collector, request_refresh
 from core.discord_alerts import notify
 
@@ -33,6 +34,22 @@ with st.sidebar:
     st.caption("The collector normally checks every 15 minutes. After a 429 or connection failure it uses bounded backoff (about 30 seconds, 1 minute, 2 minutes, then longer waits up to 15 minutes). A server Retry-After value is honored when supplied.")
 
 saved_at, raw = get_market_snapshot()
+# Exotics/multivariate markets are stored in their own slower-refreshing snapshot.
+# Merge them into the same dashboard dataset so the category selector and scanner
+# expose Exotics alongside the regular categories.
+exotics_saved_at, exotics_attempted_at, exotics_raw = get_multivariate_market_snapshot()
+raw = list(raw or [])
+for market in (exotics_raw or []):
+    item = dict(market)
+    item["category"] = "Exotics"
+    raw.append(item)
+# De-duplicate by ticker while preserving the regular feed's copy if duplicated.
+merged = {}
+for market in raw:
+    ticker = market.get("ticker")
+    if ticker:
+        merged.setdefault(ticker, market)
+raw = list(merged.values())
 collector = get_collector_status() or {"state": "starting", "message": "Collector is starting."}
 if raw:
     try:

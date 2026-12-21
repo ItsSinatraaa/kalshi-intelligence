@@ -19,6 +19,15 @@ def init():
         id INTEGER PRIMARY KEY, scanned TEXT, count INTEGER, environment TEXT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS market_snapshot(
         id INTEGER PRIMARY KEY CHECK (id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        # Safe schema migration for databases created by earlier releases.
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
 
 def log_scan(count, env):
     with db() as c: c.execute("INSERT INTO scans(scanned,count,environment) VALUES(?,?,?)",
@@ -64,17 +73,48 @@ def save_collector_status(status):
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
             id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
-            message TEXT, cooldown_until REAL)""")
-        c.execute("""INSERT INTO collector_state(id,state,checked,message,cooldown_until)
-            VALUES(1,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
-            checked=excluded.checked,message=excluded.message,cooldown_until=excluded.cooldown_until""",
-            (status.get("state", "idle"), status.get("checked"), status.get("message", ""), status.get("cooldown_until", 0)))
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
+        c.execute("""INSERT INTO collector_state(id,state,checked,message,cooldown_until,failure_count)
+            VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+            checked=excluded.checked,message=excluded.message,cooldown_until=excluded.cooldown_until,
+            failure_count=excluded.failure_count""",
+            (status.get("state", "idle"), status.get("checked"), status.get("message", ""),
+             status.get("cooldown_until", 0), status.get("failure_count", 0)))
 
 
 def get_collector_status():
     with db() as c:
         c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
             id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
-            message TEXT, cooldown_until REAL)""")
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
         row = c.execute("SELECT * FROM collector_state WHERE id=1").fetchone()
     return dict(row) if row else None
+
+
+def save_series_categories(mapping):
+    payload = json.dumps(mapping or {}, separators=(",", ":"))
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""INSERT INTO series_categories(id,saved,payload) VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload""",
+            (datetime.now(timezone.utc).isoformat(), payload))
+
+
+def get_series_categories_snapshot():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        row = c.execute("SELECT saved,payload FROM series_categories WHERE id=1").fetchone()
+    if not row:
+        return None, {}
+    try:
+        return row["saved"], json.loads(row["payload"])
+    except (ValueError, TypeError):
+        return None, {}

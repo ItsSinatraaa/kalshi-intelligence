@@ -1,27 +1,52 @@
+"""Minimal public market-data client. This module never places orders."""
 import logging
 import requests
 from .config import BASE_URL
 
 logger = logging.getLogger(__name__)
 
+
 class KalshiClient:
-    """Public market-data client only. No order placement or account actions."""
+    """Read-only client for Kalshi's public market-data endpoints."""
+
     def __init__(self):
         self.session = requests.Session()
-        self.session.headers["User-Agent"] = "KalshiIntelligence/2.0"
+        self.session.headers.update({
+            "User-Agent": "KalshiIntelligence/2.1 (+read-only market data)",
+            "Accept": "application/json",
+        })
         self.base_url = BASE_URL.rstrip("/")
 
-    def _get(self, path, params=None, timeout=(8, 30)):
+    def close(self):
+        self.session.close()
+
+    def _get(self, path, params=None, timeout=(8, 25)):
         url = f"{self.base_url}/{path.lstrip('/')}"
-        response = self.session.get(url, params=params, timeout=timeout)
+        try:
+            response = self.session.get(url, params=params, timeout=timeout)
+        except requests.exceptions.ConnectTimeout:
+            logger.warning("Kalshi connect timeout: host=%s endpoint=/%s", self.base_url.split("/")[2], path)
+            raise
+        except requests.exceptions.ReadTimeout:
+            logger.warning("Kalshi read timeout: host=%s endpoint=/%s", self.base_url.split("/")[2], path)
+            raise
         if response.status_code == 429:
             retry_after = response.headers.get("Retry-After")
-            raise requests.HTTPError(f"Kalshi rate limit (HTTP 429); Retry-After={retry_after or 'not supplied'}", response=response)
-        response.raise_for_status()
+            logger.warning("Kalshi HTTP 429: endpoint=/%s retry_after=%s", path, retry_after or "not supplied")
+            raise requests.HTTPError(
+                f"Kalshi rate limit (HTTP 429) on /{path}; Retry-After={retry_after or 'not supplied'}",
+                response=response,
+            )
+        try:
+            response.raise_for_status()
+        except requests.HTTPError:
+            logger.exception("Kalshi HTTP request failed: endpoint=/%s status=%s", path, response.status_code)
+            raise
         return response
 
     def get_series_categories(self):
-        payload = self._get("series", timeout=(8, 40)).json()
+        """Fetch series categories. The collector caches this separately for 24 hours."""
+        payload = self._get("series", timeout=(8, 25)).json()
         mapping = {}
         for item in payload.get("series", []):
             ticker = item.get("ticker")
@@ -31,20 +56,19 @@ class KalshiClient:
         return mapping
 
     def get_open_markets(self, max_pages=1):
+        """Fetch a deliberately small page of open markets; no secondary calls here."""
         found, cursor = {}, None
-        for _ in range(max(1, min(int(max_pages), 2))):
+        page_limit = max(1, min(int(max_pages), 2))
+        for _ in range(page_limit):
             params = {"status": "open", "limit": 100}
             if cursor:
                 params["cursor"] = cursor
             payload = self._get("markets", params=params).json()
             for market in payload.get("markets", []):
-                if market.get("ticker"):
-                    found[market["ticker"]] = market
+                ticker = market.get("ticker")
+                if ticker:
+                    found[ticker] = market
             cursor = payload.get("cursor")
             if not cursor:
                 break
-        categories = self.get_series_categories()
-        for market in found.values():
-            series = market.get("series_ticker") or (market.get("event_ticker", "").split("-")[0])
-            market["category"] = categories.get(series, market.get("category") or "Uncategorized")
         return list(found.values())

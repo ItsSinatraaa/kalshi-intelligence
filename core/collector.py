@@ -1,56 +1,148 @@
-"""Single-process background collector with persistent snapshots and 429 cooldown."""
+"""Single-flight background collector with persistent snapshots and bounded backoff."""
 import logging
+import random
 import threading
 import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+
 from .kalshi import KalshiClient
-from .storage import save_market_snapshot, save_collector_status, get_collector_status, log_scan
+from .storage import (
+    save_market_snapshot,
+    save_collector_status,
+    get_collector_status,
+    log_scan,
+    get_series_categories_snapshot,
+    save_series_categories,
+)
 from .config import KALSHI_ENV
 
 logger = logging.getLogger(__name__)
-COLLECT_INTERVAL = 900          # one scheduled scan every 15 minutes
-DEFAULT_429_COOLDOWN = 3600     # do not hammer either Kalshi host after a 429
+COLLECT_INTERVAL = 900  # normal scan cadence: 15 minutes
+# Bounded delays for repeated failures. The first retry is quick; continued failures
+# progressively slow down to avoid hammering Kalshi or a shared outbound IP.
+BACKOFF_SECONDS = (30, 60, 120, 300, 600, 900)
+CATEGORY_CACHE_SECONDS = 24 * 60 * 60
 _lock = threading.Lock()
+_collect_lock = threading.Lock()
 _started = False
 _force_event = threading.Event()
 
 
-def _retry_seconds(exc):
+def _retry_seconds(exc, failure_count):
+    """Honor Retry-After when present; otherwise use bounded exponential backoff."""
     response = getattr(exc, "response", None)
-    value = response.headers.get("Retry-After") if response is not None else None
-    if not value:
-        return DEFAULT_429_COOLDOWN
-    try:
-        return max(60, min(6 * 3600, int(value)))
-    except ValueError:
+    headers = getattr(response, "headers", {}) or {}
+    value = headers.get("Retry-After")
+    if value:
         try:
-            dt = parsedate_to_datetime(value)
-            return max(60, min(6 * 3600, int((dt - datetime.now(timezone.utc)).total_seconds())))
-        except Exception:
-            return DEFAULT_429_COOLDOWN
+            return max(5, min(3600, int(value)))
+        except (TypeError, ValueError):
+            try:
+                retry_at = parsedate_to_datetime(value)
+                seconds = (retry_at - datetime.now(timezone.utc)).total_seconds()
+                return max(5, min(3600, int(seconds)))
+            except Exception:
+                logger.warning("Could not parse Retry-After header; using exponential backoff.")
+    index = max(0, min(int(failure_count) - 1, len(BACKOFF_SECONDS) - 1))
+    # Small positive jitter avoids synchronized retries without extending waits much.
+    return BACKOFF_SECONDS[index] + random.randint(0, 5)
+
+
+def _categories_are_stale(saved_at):
+    if not saved_at:
+        return True
+    try:
+        saved = datetime.fromisoformat(saved_at.replace("Z", "+00:00"))
+        return (datetime.now(timezone.utc) - saved).total_seconds() >= CATEGORY_CACHE_SECONDS
+    except (TypeError, ValueError):
+        return True
+
+
+def _apply_categories(markets, categories):
+    for market in markets:
+        series = market.get("series_ticker") or (market.get("event_ticker", "").split("-")[0])
+        market["category"] = categories.get(series, market.get("category") or "Uncategorized")
+    return markets
 
 
 def _collect_once():
-    started = datetime.now(timezone.utc).isoformat()
-    save_collector_status({"state": "collecting", "checked": started, "message": "Requesting one small market snapshot."})
+    """Make one market-list request; category refresh is isolated and cached."""
+    if not _collect_lock.acquire(blocking=False):
+        logger.info("Collector skipped: another collection is already running.")
+        return 30
+
+    client = None
     try:
-        markets = KalshiClient().get_open_markets(max_pages=1)
+        previous = get_collector_status() or {}
+        failure_count = int(previous.get("failure_count") or 0)
+        started = datetime.now(timezone.utc).isoformat()
+        save_collector_status({
+            "state": "collecting",
+            "checked": started,
+            "message": "Requesting one small market snapshot.",
+            "failure_count": failure_count,
+            "cooldown_until": 0,
+        })
+
+        client = KalshiClient()
+        markets = client.get_open_markets(max_pages=1)
+
+        categories_saved_at, cached_categories = get_series_categories_snapshot()
+        category_note = ""
+        if _categories_are_stale(categories_saved_at):
+            try:
+                fresh_categories = client.get_series_categories()
+                save_series_categories(fresh_categories)
+                cached_categories = fresh_categories
+            except Exception as category_exc:
+                # A category lookup must never discard a successfully fetched market page.
+                category_note = f" Category refresh unavailable ({type(category_exc).__name__}); using cached labels."
+                # Throttle a repeatedly failing category lookup too; keep the last known
+                # mapping and wait until the next daily refresh window before retrying.
+                save_series_categories(cached_categories)
+                logger.warning("Series-category refresh failed; keeping market snapshot: %s", category_exc)
+
+        _apply_categories(markets, cached_categories)
         save_market_snapshot(markets)
         log_scan(len(markets), KALSHI_ENV)
-        save_collector_status({"state": "ok", "checked": datetime.now(timezone.utc).isoformat(),
-                               "message": f"Saved {len(markets)} open markets."})
-        logger.info("Saved %s markets", len(markets))
+        message = f"Saved {len(markets)} open markets." + category_note
+        save_collector_status({
+            "state": "ok",
+            "checked": datetime.now(timezone.utc).isoformat(),
+            "message": message,
+            "failure_count": 0,
+            "cooldown_until": 0,
+        })
+        logger.info(message)
         return COLLECT_INTERVAL
+
     except Exception as exc:
-        is_429 = getattr(getattr(exc, "response", None), "status_code", None) == 429 or "429" in str(exc)
-        delay = _retry_seconds(exc) if is_429 else min(900, 300)
-        message = f"Rate limited. Collector paused for about {delay // 60} minutes." if is_429 else f"Collection failed: {type(exc).__name__}: {exc}"
-        save_collector_status({"state": "rate_limited" if is_429 else "error",
-                               "checked": datetime.now(timezone.utc).isoformat(), "message": message,
-                               "cooldown_until": time.time() + delay})
-        logger.warning(message)
+        previous = get_collector_status() or {}
+        failure_count = min(int(previous.get("failure_count") or 0) + 1, len(BACKOFF_SECONDS))
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        is_429 = status_code == 429 or "HTTP 429" in str(exc) or "429 Client Error" in str(exc)
+        delay = _retry_seconds(exc, failure_count)
+        if is_429:
+            state = "rate_limited"
+            message = f"Kalshi rate limited this connection (HTTP 429). Retrying in about {delay} seconds; repeated failures back off up to 15 minutes."
+        else:
+            state = "error"
+            message = f"Market collection failed ({type(exc).__name__}). Retrying in about {delay} seconds."
+        save_collector_status({
+            "state": state,
+            "checked": datetime.now(timezone.utc).isoformat(),
+            "message": message,
+            "failure_count": failure_count,
+            "cooldown_until": time.time() + delay,
+        })
+        logger.warning("%s Detail: %s", message, exc)
         return delay
+
+    finally:
+        if client is not None:
+            client.close()
+        _collect_lock.release()
 
 
 def _worker():
@@ -60,9 +152,9 @@ def _worker():
             _force_event.wait(next_wait)
             _force_event.clear()
         status = get_collector_status() or {}
-        cooldown_until = status.get("cooldown_until") or 0
+        cooldown_until = float(status.get("cooldown_until") or 0)
         if time.time() < cooldown_until:
-            next_wait = cooldown_until - time.time()
+            next_wait = max(1, cooldown_until - time.time())
             continue
         next_wait = _collect_once()
 
@@ -72,6 +164,19 @@ def start_collector():
     with _lock:
         if _started:
             return
+        # Migrate old persisted one-hour cooldowns from the previous build into the
+        # new policy. One controlled retry is queued 30 seconds after deployment.
+        status = get_collector_status() or {}
+        cooldown_until = float(status.get("cooldown_until") or 0)
+        remaining = cooldown_until - time.time()
+        if status.get("state") == "rate_limited" and remaining > 300:
+            save_collector_status({
+                **status,
+                "message": "Updated retry policy: next controlled retry in about 30 seconds.",
+                "failure_count": 0,
+                "cooldown_until": time.time() + 30,
+            })
+            logger.info("Converted legacy long cooldown to the updated bounded retry policy.")
         thread = threading.Thread(target=_worker, name="kalshi-market-collector", daemon=True)
         thread.start()
         _started = True
@@ -79,7 +184,11 @@ def start_collector():
 
 def request_refresh():
     status = get_collector_status() or {}
-    if status.get("state") == "rate_limited" and (status.get("cooldown_until") or 0) > time.time():
-        return False, "Refresh is blocked during the Kalshi rate-limit cooldown."
+    cooldown_until = float(status.get("cooldown_until") or 0)
+    if cooldown_until > time.time():
+        seconds = int(cooldown_until - time.time())
+        return False, f"Refresh is paused for about {seconds} more seconds to respect the retry schedule."
+    if status.get("state") == "collecting":
+        return False, "A market refresh is already running."
     _force_event.set()
     return True, "A refresh has been queued."

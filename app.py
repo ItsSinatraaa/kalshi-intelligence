@@ -30,7 +30,7 @@ with st.sidebar:
         ok, message = request_refresh()
         (st.success if ok else st.warning)(message)
         st.rerun()
-    st.caption("The collector normally checks every 15 minutes. A Kalshi 429 response triggers a one-hour cooldown (or the server's longer Retry-After value).")
+    st.caption("The collector normally checks every 15 minutes. After a 429 or connection failure it uses bounded backoff (about 30 seconds, 1 minute, 2 minutes, then longer waits up to 15 minutes). A server Retry-After value is honored when supplied.")
 
 saved_at, raw = get_market_snapshot()
 collector = get_collector_status() or {"state": "starting", "message": "Collector is starting."}
@@ -50,7 +50,7 @@ if raw:
         st.info(f"Market snapshot loaded · {age_minutes if age_minutes is not None else 'unknown'} minutes old.")
 else:
     st.warning(collector.get("message", "Waiting for the first market snapshot."))
-    st.info("The collector makes a small scheduled request. If Kalshi is rate-limiting this deployment, it will pause instead of repeatedly retrying.")
+    st.info("The collector makes one small market-list request per scan. Series categories are cached separately and refreshed at most once per day, so a category lookup failure cannot discard a successful market snapshot.")
     st.stop()
 
 df = pd.DataFrame([market_row(m) for m in raw])
@@ -82,7 +82,7 @@ g4.metric("Approved paper exposure", f"${approved_exposure:.2f}")
 st.caption("For a purchased binary contract, the full purchase cost plus fees can be lost. Therefore the $5 maximum-loss rule is stricter than the $15 absolute position-cost ceiling. The $250 is a simulation setting, not a deposit or connected account balance.")
 
 st.subheader("All-category market scanner")
-st.caption("This snapshot contains up to 100 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from Kalshi's series catalog. Snapshot prices are not a live order book.")
+st.caption("This snapshot contains up to 100 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from a separately cached series catalog (refreshed about once per day). Snapshot prices are not a live order book.")
 category_counts = view["category"].value_counts().rename_axis("Category").reset_index(name="Markets")
 st.dataframe(category_counts, use_container_width=True, hide_index=True)
 st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid", "no_ask", "spread_cents", "volume_24h", "open_interest", "close_time"]],

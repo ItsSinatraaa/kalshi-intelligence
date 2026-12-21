@@ -1,0 +1,20 @@
+Kalshi Intelligence rebuild v3 — collector reliability patch
+
+Changed behavior:
+- 429 and network errors use bounded exponential backoff: 30s, 60s, 120s, 300s, 600s, then 900s, with small jitter.
+- A supplied Retry-After header is honored (5 seconds to 1 hour).
+- Existing legacy one-hour cooldowns are migrated to a controlled 30-second retry after deployment.
+- One market-page request is made per collection cycle. Series categories are fetched separately and cached for 24 hours.
+- A failed series-category lookup no longer discards a successfully retrieved market snapshot and is itself throttled for 24 hours.
+- Manual refresh cannot bypass a retry window; collection is single-flight within the service process.
+- Connection timeouts and HTTP 429 responses are logged separately without dumping full request URLs/cursors.
+- SQLite collector_state is migrated in place to add persistent failure_count. Existing snapshots and proposals are preserved.
+
+Validation performed locally:
+- Python compileall passed.
+- 7 unit tests passed, including retry progression, Retry-After, category failure isolation, one-request market fetch, and SQLite migration.
+
+Important:
+- This is a code-level resilience update. It does not guarantee Render's outbound IP will be accepted by Kalshi.
+- No live order placement is included or enabled.
+- Keep the existing Render persistent disk attached during deployment.

@@ -1,0 +1,120 @@
+import os, sqlite3, json
+from datetime import datetime, timezone
+from .config import DATABASE_PATH
+
+def db():
+    folder=os.path.dirname(DATABASE_PATH)
+    if folder: os.makedirs(folder, exist_ok=True)
+    c=sqlite3.connect(DATABASE_PATH, timeout=20, check_same_thread=False)
+    c.row_factory=sqlite3.Row
+    return c
+
+def init():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS proposals(
+        id INTEGER PRIMARY KEY, created TEXT, ticker TEXT, title TEXT, side TEXT,
+        entry REAL, fair_yes REAL, qty INTEGER, gross REAL, fee REAL, net REAL,
+        max_cost REAL, rationale TEXT, status TEXT DEFAULT 'PENDING', decision TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS scans(
+        id INTEGER PRIMARY KEY, scanned TEXT, count INTEGER, environment TEXT)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS market_snapshot(
+        id INTEGER PRIMARY KEY CHECK (id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        # Safe schema migration for databases created by earlier releases.
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+
+def log_scan(count, env):
+    with db() as c: c.execute("INSERT INTO scans(scanned,count,environment) VALUES(?,?,?)",
+        (datetime.now(timezone.utc).isoformat(),count,env))
+
+def add_proposal(p):
+    with db() as c:
+        cur=c.execute("""INSERT INTO proposals(created,ticker,title,side,entry,fair_yes,qty,
+        gross,fee,net,max_cost,rationale,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING')""",
+        (datetime.now(timezone.utc).isoformat(),p["ticker"],p["title"],p["side"],p["entry"],
+         p["fair_yes"],p["qty"],p["gross"],p["fee"],p["net"],p["max_cost"],p["rationale"]))
+        return cur.lastrowid
+
+def decide(pid,status):
+    if status not in {"APPROVED_FOR_PAPER","REJECTED"}: raise ValueError("Invalid status")
+    with db() as c:
+        c.execute("UPDATE proposals SET status=?,decision=? WHERE id=? AND status='PENDING'",
+        (status,datetime.now(timezone.utc).isoformat(),pid))
+
+def get_proposals():
+    with db() as c: return [dict(x) for x in c.execute("SELECT * FROM proposals ORDER BY id DESC LIMIT 300")]
+
+def get_scans():
+    with db() as c: return [dict(x) for x in c.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 30")]
+
+
+def save_market_snapshot(markets):
+    """Persist last successful public market snapshot in the app database."""
+    payload=json.dumps(markets, separators=(",", ":"))
+    with db() as c:
+        c.execute("INSERT INTO market_snapshot(id,saved,payload) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload",
+                  (datetime.now(timezone.utc).isoformat(), payload))
+
+def get_market_snapshot():
+    with db() as c:
+        row=c.execute("SELECT saved,payload FROM market_snapshot WHERE id=1").fetchone()
+    if not row: return None, []
+    try: return row["saved"], json.loads(row["payload"])
+    except (ValueError, TypeError): return None, []
+
+
+def save_collector_status(status):
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
+        c.execute("""INSERT INTO collector_state(id,state,checked,message,cooldown_until,failure_count)
+            VALUES(1,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET state=excluded.state,
+            checked=excluded.checked,message=excluded.message,cooldown_until=excluded.cooldown_until,
+            failure_count=excluded.failure_count""",
+            (status.get("state", "idle"), status.get("checked"), status.get("message", ""),
+             status.get("cooldown_until", 0), status.get("failure_count", 0)))
+
+
+def get_collector_status():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
+            id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
+            message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
+        columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
+        if "failure_count" not in columns:
+            c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
+        row = c.execute("SELECT * FROM collector_state WHERE id=1").fetchone()
+    return dict(row) if row else None
+
+
+def save_series_categories(mapping):
+    payload = json.dumps(mapping or {}, separators=(",", ":"))
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""INSERT INTO series_categories(id,saved,payload) VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload""",
+            (datetime.now(timezone.utc).isoformat(), payload))
+
+
+def get_series_categories_snapshot():
+    with db() as c:
+        c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
+            id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        row = c.execute("SELECT saved,payload FROM series_categories WHERE id=1").fetchone()
+    if not row:
+        return None, {}
+    try:
+        return row["saved"], json.loads(row["payload"])
+    except (ValueError, TypeError):
+        return None, {}

@@ -1,4 +1,4 @@
-"""Single-flight background collector with persistent snapshots and bounded backoff."""
+"""Single-flight collector: ordinary categories every 15m, Exotics/MVE hourly."""
 import logging
 import random
 import threading
@@ -9,6 +9,10 @@ from email.utils import parsedate_to_datetime
 from .kalshi import KalshiClient
 from .storage import (
     save_market_snapshot,
+    get_market_snapshot,
+    save_multivariate_market_snapshot,
+    get_multivariate_market_snapshot,
+    mark_multivariate_attempt,
     save_collector_status,
     get_collector_status,
     log_scan,
@@ -18,19 +22,20 @@ from .storage import (
 from .config import KALSHI_ENV
 
 logger = logging.getLogger(__name__)
-COLLECT_INTERVAL = 900  # normal scan cadence: 15 minutes
-# Bounded delays for repeated failures. The first retry is quick; continued failures
-# progressively slow down to avoid hammering Kalshi or a shared outbound IP.
-BACKOFF_SECONDS = (30, 60, 120, 300, 600, 900)
-CATEGORY_CACHE_SECONDS = 24 * 60 * 60
+COLLECT_INTERVAL = 900                 # ordinary market scan every 15 minutes
+MVE_REFRESH_SECONDS = 60 * 60         # Exotics feed refreshed once per hour
+CATEGORY_CACHE_SECONDS = 24 * 60 * 60 # series catalog refreshed daily
+CATEGORY_RETRY_SECONDS = 6 * 60 * 60 # don't hammer /series if it is rate-limited
+BACKOFF_SECONDS = (60, 180, 300, 600, 900, 1800)
 _lock = threading.Lock()
 _collect_lock = threading.Lock()
 _started = False
 _force_event = threading.Event()
+_last_category_attempt = 0.0
 
 
 def _retry_seconds(exc, failure_count):
-    """Honor Retry-After when present; otherwise use bounded exponential backoff."""
+    """Honor Retry-After; otherwise use conservative bounded backoff."""
     response = getattr(exc, "response", None)
     headers = getattr(response, "headers", {}) or {}
     value = headers.get("Retry-After")
@@ -45,22 +50,26 @@ def _retry_seconds(exc, failure_count):
             except Exception:
                 logger.warning("Could not parse Retry-After header; using exponential backoff.")
     index = max(0, min(int(failure_count) - 1, len(BACKOFF_SECONDS) - 1))
-    # Small positive jitter avoids synchronized retries without extending waits much.
-    return BACKOFF_SECONDS[index] + random.randint(0, 5)
+    return BACKOFF_SECONDS[index] + random.randint(0, 10)
+
+
+def _age_seconds(saved_at):
+    if not saved_at:
+        return None
+    try:
+        saved = datetime.fromisoformat(str(saved_at).replace("Z", "+00:00"))
+        return max(0.0, (datetime.now(timezone.utc) - saved).total_seconds())
+    except (TypeError, ValueError):
+        return None
 
 
 def _categories_are_stale(saved_at):
-    if not saved_at:
-        return True
-    try:
-        saved = datetime.fromisoformat(saved_at.replace("Z", "+00:00"))
-        return (datetime.now(timezone.utc) - saved).total_seconds() >= CATEGORY_CACHE_SECONDS
-    except (TypeError, ValueError):
-        return True
+    age = _age_seconds(saved_at)
+    return age is None or age >= CATEGORY_CACHE_SECONDS
 
 
 def _category_map_is_suspicious(mapping):
-    """Detect legacy/incomplete caches such as the old Exotics-only map."""
+    """Detect absent/legacy partial catalogs such as an Exotics-only mapping."""
     if not mapping or len(mapping) < 100:
         return True
     distinct = {str(value).strip().casefold() for value in mapping.values() if value}
@@ -68,30 +77,27 @@ def _category_map_is_suspicious(mapping):
 
 
 def _series_for_market(market, categories):
-    # Prefer explicit series metadata when present. Otherwise find the longest
-    # known series ticker that prefixes the event/market ticker. This avoids
-    # assuming that splitting at the first hyphen always identifies the series.
     explicit = market.get("series_ticker")
     if explicit and explicit in categories:
         return explicit
     candidates = [market.get("event_ticker"), market.get("ticker")]
-    matches = []
+    # Series tickers can contain hyphens, so use the longest known prefix rather
+    # than blindly splitting the event ticker at its first hyphen.
     for value in candidates:
         if not value:
             continue
-        for series in categories:
-            if value == series or value.startswith(series + "-"):
-                matches.append(series)
-    return max(matches, key=len) if matches else None
+        matches = [series for series in categories if value == series or value.startswith(series + "-")]
+        if matches:
+            return max(matches, key=len)
+    return None
 
 
 def _apply_categories(markets, categories):
     matched = 0
     for market in markets:
-        # If Kalshi supplies a category directly, preserve it. Otherwise join
-        # using the series catalog and the longest valid ticker prefix.
         direct = market.get("category")
         if direct and str(direct).strip() and str(direct).strip().casefold() != "uncategorized":
+            market["category"] = str(direct).strip()
             matched += 1
             continue
         series = _series_for_market(market, categories)
@@ -101,12 +107,25 @@ def _apply_categories(markets, categories):
             matched += 1
         else:
             market["category"] = "Uncategorized"
-    logger.info("Category mapping matched %s/%s markets (%s series available)", matched, len(markets), len(categories))
-    return markets
+    return markets, matched
+
+
+def _merge_markets(regular, mve):
+    merged = {}
+    for market in regular:
+        ticker = market.get("ticker")
+        if ticker:
+            merged[ticker] = market
+    for market in mve:
+        ticker = market.get("ticker")
+        if ticker:
+            merged[ticker] = market
+    return list(merged.values())
 
 
 def _collect_once():
-    """Make one market-list request; category refresh is isolated and cached."""
+    """Fetch broad non-MVE markets every cycle and Exotics on a separate hourly cache."""
+    global _last_category_attempt
     if not _collect_lock.acquire(blocking=False):
         logger.info("Collector skipped: another collection is already running.")
         return 30
@@ -119,42 +138,88 @@ def _collect_once():
         save_collector_status({
             "state": "collecting",
             "checked": started,
-            "message": "Requesting one small market snapshot.",
+            "message": "Requesting regular open markets; Exotics uses a separate hourly refresh.",
             "failure_count": failure_count,
             "cooldown_until": 0,
         })
 
         client = KalshiClient()
-        markets = client.get_open_markets(max_pages=1)
+
+        # This is the key category fix: MVE combo markets are excluded from the
+        # regular catalog request so thousands of newly-created Exotics do not
+        # monopolize the newest-first /markets listing.
+        regular_markets = client.get_open_markets(max_pages=1)
 
         categories_saved_at, cached_categories = get_series_categories_snapshot()
-        category_note = ""
-        # Force a refresh when the persisted map is obviously incomplete. This
-        # invalidates the old Exotics-only cache rather than trusting it for 24h.
-        if _categories_are_stale(categories_saved_at) or _category_map_is_suspicious(cached_categories):
+        notes = []
+        should_refresh_categories = (
+            _categories_are_stale(categories_saved_at)
+            or _category_map_is_suspicious(cached_categories)
+        ) and (_last_category_attempt == 0.0 or time.monotonic() - _last_category_attempt >= CATEGORY_RETRY_SECONDS)
+        if should_refresh_categories:
+            _last_category_attempt = time.monotonic()
             try:
                 fresh_categories = client.get_series_categories()
                 if _category_map_is_suspicious(fresh_categories):
-                    raise ValueError(f"Series catalog appears incomplete: {len(fresh_categories)} series")
+                    raise ValueError(
+                        f"Series catalog is incomplete: {len(fresh_categories)} series, "
+                        f"{len(set(fresh_categories.values()))} categories"
+                    )
                 save_series_categories(fresh_categories)
                 cached_categories = fresh_categories
+                logger.info("Series catalog refreshed: %s series / %s categories",
+                            len(cached_categories), len(set(cached_categories.values())))
             except Exception as category_exc:
-                # A category lookup must never discard a successfully fetched market page.
-                category_note = f" Category refresh unavailable ({type(category_exc).__name__}); using cached labels."
-                # Throttle a repeatedly failing category lookup too; keep the last known
-                # mapping and wait until the next daily refresh window before retrying.
-                save_series_categories(cached_categories)
-                logger.warning("Series-category refresh failed; keeping market snapshot: %s", category_exc)
+                notes.append(
+                    f"Series-category refresh unavailable ({type(category_exc).__name__}); "
+                    "kept the previous category map."
+                )
+                logger.warning("Series-category refresh failed; retaining prior cache: %s", category_exc)
 
-        markets = _apply_categories(markets, cached_categories)
-        matched_categories = sum(1 for m in markets if m.get("category") and m.get("category") != "Uncategorized")
-        category_total = len({m.get("category") for m in markets if m.get("category") and m.get("category") != "Uncategorized"})
+        # MVE/Exotics is a distinct feed. Refresh it at most hourly and keep the
+        # last successful MVE snapshot when this optional request is rate-limited.
+        mve_saved_at, mve_attempted_at, cached_mve = get_multivariate_market_snapshot()
+        mve_age = _age_seconds(mve_saved_at)
+        attempt_age = _age_seconds(mve_attempted_at)
+        mve_due = (mve_age is None or mve_age >= MVE_REFRESH_SECONDS)
+        retry_blocked = attempt_age is not None and attempt_age < MVE_REFRESH_SECONDS and mve_age is None
+        if mve_due and not retry_blocked:
+            mark_multivariate_attempt()
+            try:
+                fresh_mve = client.get_open_multivariate_markets(max_pages=1)
+                save_multivariate_market_snapshot(fresh_mve)
+                cached_mve = fresh_mve
+                mve_saved_at = datetime.now(timezone.utc).isoformat()
+                mve_age = 0
+                logger.info("Exotics/MVE snapshot refreshed: %s open markets", len(cached_mve))
+            except Exception as mve_exc:
+                notes.append(
+                    f"Exotics refresh unavailable ({type(mve_exc).__name__}); "
+                    "retained the last successful Exotics snapshot."
+                )
+                logger.warning("Optional MVE/Exotics refresh failed; regular markets will still be saved: %s", mve_exc)
+
+        markets = _merge_markets(regular_markets, cached_mve)
+        markets, category_matches = _apply_categories(markets, cached_categories)
+        classified = [m for m in markets if m.get("category") and m["category"] != "Uncategorized"]
+        category_total = len({m["category"] for m in classified})
+        unclassified = len(markets) - len(classified)
+
         save_market_snapshot(markets)
         log_scan(len(markets), KALSHI_ENV)
-        message = (f"Saved {len(markets)} open markets; category match {matched_categories}/{len(markets)} "
-                   f"across {category_total} categories ({len(cached_categories)} series catalog entries)." + category_note)
+        mve_age_minutes = int(mve_age / 60) if mve_age is not None else None
+        message = (
+            f"Saved {len(markets)} open markets: {len(regular_markets)} regular + "
+            f"{len(cached_mve)} Exotics/MVE cached. Category match {category_matches}/{len(markets)}; "
+            f"{category_total} categories; {unclassified} uncategorized; "
+            f"series catalog {len(cached_categories)} entries; Exotics snapshot "
+            f"{mve_age_minutes if mve_age_minutes is not None else 'not yet available'} minutes old."
+        )
+        if notes:
+            message += " " + " ".join(notes)
+        state = "partial" if notes else "ok"
         save_collector_status({
-            "state": "ok",
+            "state": state,
             "checked": datetime.now(timezone.utc).isoformat(),
             "message": message,
             "failure_count": 0,
@@ -171,7 +236,7 @@ def _collect_once():
         delay = _retry_seconds(exc, failure_count)
         if is_429:
             state = "rate_limited"
-            message = f"Kalshi rate limited this connection (HTTP 429). Retrying in about {delay} seconds; repeated failures back off up to 15 minutes."
+            message = f"Kalshi rate limited the regular market feed (HTTP 429). Retrying in about {delay} seconds."
         else:
             state = "error"
             message = f"Market collection failed ({type(exc).__name__}). Retrying in about {delay} seconds."
@@ -210,19 +275,19 @@ def start_collector():
     with _lock:
         if _started:
             return
-        # Migrate old persisted one-hour cooldowns from the previous build into the
-        # new policy. One controlled retry is queued 30 seconds after deployment.
+        # Convert the old arbitrary one-hour pause into a single conservative
+        # retry under the new explicit backoff policy; preserve Retry-After if shorter.
         status = get_collector_status() or {}
         cooldown_until = float(status.get("cooldown_until") or 0)
         remaining = cooldown_until - time.time()
-        if status.get("state") == "rate_limited" and remaining > 300:
+        if status.get("state") == "rate_limited" and remaining > 1800:
             save_collector_status({
                 **status,
-                "message": "Updated retry policy: next controlled retry in about 30 seconds.",
+                "message": "Updated collector policy: one controlled retry will occur after 60 seconds.",
                 "failure_count": 0,
-                "cooldown_until": time.time() + 30,
+                "cooldown_until": time.time() + 60,
             })
-            logger.info("Converted legacy long cooldown to the updated bounded retry policy.")
+            logger.info("Migrated legacy long cooldown to controlled retry policy.")
         thread = threading.Thread(target=_worker, name="kalshi-market-collector", daemon=True)
         thread.start()
         _started = True

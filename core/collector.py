@@ -86,7 +86,7 @@ def _collect_once():
         })
 
         client = KalshiClient()
-        markets = client.get_open_markets(max_pages=1)
+        markets = client.get_open_markets(max_pages=2)
 
         categories_saved_at, cached_categories = get_series_categories_snapshot()
         category_note = ""

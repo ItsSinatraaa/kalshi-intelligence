@@ -59,10 +59,49 @@ def _categories_are_stale(saved_at):
         return True
 
 
+def _category_map_is_suspicious(mapping):
+    """Detect legacy/incomplete caches such as the old Exotics-only map."""
+    if not mapping or len(mapping) < 100:
+        return True
+    distinct = {str(value).strip().casefold() for value in mapping.values() if value}
+    return len(distinct) < 3
+
+
+def _series_for_market(market, categories):
+    # Prefer explicit series metadata when present. Otherwise find the longest
+    # known series ticker that prefixes the event/market ticker. This avoids
+    # assuming that splitting at the first hyphen always identifies the series.
+    explicit = market.get("series_ticker")
+    if explicit and explicit in categories:
+        return explicit
+    candidates = [market.get("event_ticker"), market.get("ticker")]
+    matches = []
+    for value in candidates:
+        if not value:
+            continue
+        for series in categories:
+            if value == series or value.startswith(series + "-"):
+                matches.append(series)
+    return max(matches, key=len) if matches else None
+
+
 def _apply_categories(markets, categories):
+    matched = 0
     for market in markets:
-        series = market.get("series_ticker") or (market.get("event_ticker", "").split("-")[0])
-        market["category"] = categories.get(series, market.get("category") or "Uncategorized")
+        # If Kalshi supplies a category directly, preserve it. Otherwise join
+        # using the series catalog and the longest valid ticker prefix.
+        direct = market.get("category")
+        if direct and str(direct).strip() and str(direct).strip().casefold() != "uncategorized":
+            matched += 1
+            continue
+        series = _series_for_market(market, categories)
+        category = categories.get(series) if series else None
+        if category:
+            market["category"] = category
+            matched += 1
+        else:
+            market["category"] = "Uncategorized"
+    logger.info("Category mapping matched %s/%s markets (%s series available)", matched, len(markets), len(categories))
     return markets
 
 
@@ -90,22 +129,30 @@ def _collect_once():
 
         categories_saved_at, cached_categories = get_series_categories_snapshot()
         category_note = ""
-        if _categories_are_stale(categories_saved_at):
+        # Force a refresh when the persisted map is obviously incomplete. This
+        # invalidates the old Exotics-only cache rather than trusting it for 24h.
+        if _categories_are_stale(categories_saved_at) or _category_map_is_suspicious(cached_categories):
             try:
                 fresh_categories = client.get_series_categories()
+                if _category_map_is_suspicious(fresh_categories):
+                    raise ValueError(f"Series catalog appears incomplete: {len(fresh_categories)} series")
                 save_series_categories(fresh_categories)
                 cached_categories = fresh_categories
             except Exception as category_exc:
                 # A category lookup must never discard a successfully fetched market page.
                 category_note = f" Category refresh unavailable ({type(category_exc).__name__}); using cached labels."
-                # Do not rewrite the cache timestamp on failure. Doing so would make an
-                # incomplete category map look fresh for another 24 hours.
-                logger.warning("Series-category refresh failed; keeping the previous category cache: %s", category_exc)
+                # Throttle a repeatedly failing category lookup too; keep the last known
+                # mapping and wait until the next daily refresh window before retrying.
+                save_series_categories(cached_categories)
+                logger.warning("Series-category refresh failed; keeping market snapshot: %s", category_exc)
 
-        _apply_categories(markets, cached_categories)
+        markets = _apply_categories(markets, cached_categories)
+        matched_categories = sum(1 for m in markets if m.get("category") and m.get("category") != "Uncategorized")
+        category_total = len({m.get("category") for m in markets if m.get("category") and m.get("category") != "Uncategorized"})
         save_market_snapshot(markets)
         log_scan(len(markets), KALSHI_ENV)
-        message = f"Saved {len(markets)} open markets." + category_note
+        message = (f"Saved {len(markets)} open markets; category match {matched_categories}/{len(markets)} "
+                   f"across {category_total} categories ({len(cached_categories)} series catalog entries)." + category_note)
         save_collector_status({
             "state": "ok",
             "checked": datetime.now(timezone.utc).isoformat(),

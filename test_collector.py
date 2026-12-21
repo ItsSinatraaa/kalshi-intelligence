@@ -92,12 +92,12 @@ class CollectorFlowTests(unittest.TestCase):
              patch.object(collector, "save_collector_status", side_effect=status_updates.append):
             delay = collector._collect_once()
         self.assertEqual(delay, collector.COLLECT_INTERVAL)
-        save_categories.assert_called_once_with({})
+        save_categories.assert_not_called()
         save_snapshot.assert_called_once()
         saved_markets = save_snapshot.call_args.args[0]
         self.assertEqual(saved_markets[0]["category"], "Uncategorized")
-        self.assertEqual(status_updates[-1]["state"], "ok")
-        self.assertIn("Category refresh unavailable", status_updates[-1]["message"])
+        self.assertEqual(status_updates[-1]["state"], "partial")
+        self.assertIn("Series-category refresh unavailable", status_updates[-1]["message"])
         log_scan.assert_called_once()
         fake_client.close.assert_called_once()
 
@@ -118,6 +118,33 @@ class CollectorFlowTests(unittest.TestCase):
         self.assertEqual(status_updates[-1]["state"], "rate_limited")
         self.assertEqual(status_updates[-1]["failure_count"], 1)
         self.assertGreater(status_updates[-1]["cooldown_until"], 0)
+        fake_client.close.assert_called_once()
+
+
+    def test_regular_429_does_not_block_exotics_refresh(self):
+        fake_response = Mock()
+        fake_response.status_code = 429
+        fake_response.headers = {}
+        error = requests.HTTPError("429 Client Error", response=fake_response)
+        fake_client = Mock()
+        fake_client.get_open_markets.side_effect = error
+        fake_client.get_open_multivariate_markets.return_value = [
+            {"ticker": "MVE-TEST", "status": "open"}
+        ]
+        status_updates = []
+        with patch.object(collector, "KalshiClient", return_value=fake_client), \
+             patch.object(collector, "get_collector_status", return_value={"failure_count": 0}), \
+             patch.object(collector, "get_multivariate_market_snapshot", return_value=(None, None, [])), \
+             patch.object(collector, "mark_multivariate_attempt"), \
+             patch.object(collector, "save_multivariate_market_snapshot") as save_mve, \
+             patch.object(collector, "save_collector_status", side_effect=status_updates.append), \
+             patch.object(collector.random, "randint", return_value=0):
+            delay = collector._collect_once()
+        self.assertEqual(delay, 30)
+        fake_client.get_open_multivariate_markets.assert_called_once_with(max_pages=1)
+        save_mve.assert_called_once()
+        self.assertEqual(save_mve.call_args.args[0][0]["ticker"], "MVE-TEST")
+        self.assertEqual(status_updates[-1]["state"], "rate_limited")
         fake_client.close.assert_called_once()
 
 

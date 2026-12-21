@@ -108,8 +108,48 @@ class KalshiClient:
         logger.info("Fetched %s regular open markets (mve_filter=exclude)", len(markets))
         return markets
 
+    
     def get_open_multivariate_markets(self, max_pages=1):
-        """Get open multivariate combo markets, which appear as the Exotics feed."""
-        markets = self._get_open_markets("only", max_pages=max_pages)
-        logger.info("Fetched %s multivariate open markets (mve_filter=only)", len(markets))
-        return markets
+        """Fetch Exotics/combo markets through Kalshi's dedicated MVE endpoint."""
+        found = {}
+        cursor = None
+        page_limit = max(1, min(int(max_pages), 2))
+
+        for _ in range(page_limit):
+            params = {
+                "limit": 100,
+                "with_nested_markets": "true",
+            }
+            if cursor:
+                params["cursor"] = cursor
+
+            payload = self._get(
+                "events/multivariate",
+                params=params,
+            ).json()
+
+            for event in payload.get("events", []):
+                for market in event.get("markets", []):
+                    ticker = market.get("ticker")
+                    if not ticker:
+                        continue
+
+                    if market.get("status") != "open":
+                        continue
+
+                    item = dict(market)
+                    item.setdefault("event_ticker", event.get("event_ticker"))
+                    item.setdefault("series_ticker", event.get("series_ticker"))
+                    item.setdefault("event_title", event.get("title", ""))
+                    item.setdefault("category", "Exotics")
+                    found[ticker] = item
+
+            cursor = payload.get("cursor")
+            if not cursor:
+                break
+
+        logger.info(
+            "Fetched %s open Exotics markets from /events/multivariate",
+            len(found),
+        )
+        return list(found.values())

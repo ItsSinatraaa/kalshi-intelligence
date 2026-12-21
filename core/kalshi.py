@@ -56,11 +56,14 @@ class KalshiClient:
         return mapping
 
     def get_open_markets(self, max_pages=1):
-        """Fetch a deliberately small page of open markets; no secondary calls here."""
+        """Fetch up to 1,000 open markets in one request to avoid pagination bursts."""
         found, cursor = {}, None
         page_limit = max(1, min(int(max_pages), 2))
         for _ in range(page_limit):
-            params = {"status": "open", "limit": 100}
+            # Kalshi's markets endpoint accepts a page limit up to 1,000.
+            # A larger page gives the category scanner broader coverage without
+            # multiplying requests and increasing the chance of HTTP 429.
+            params = {"status": "open", "limit": 1000}
             if cursor:
                 params["cursor"] = cursor
             payload = self._get("markets", params=params).json()

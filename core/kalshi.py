@@ -44,15 +44,33 @@ class KalshiClient:
             raise
         return response
 
-    def get_series_categories(self):
-        """Fetch series categories. The collector caches this separately for 24 hours."""
-        payload = self._get("series", timeout=(8, 25)).json()
+    def get_series_categories(self, max_pages=20):
+        """Fetch the paginated series catalog and map every returned series to a category.
+
+        The series endpoint is paginated too. Reading only its first page can leave
+        most market series unmapped, making the dashboard appear to contain one category.
+        This catalog refresh happens separately from market collection and is cached.
+        """
         mapping = {}
-        for item in payload.get("series", []):
-            ticker = item.get("ticker")
-            if ticker:
-                cats = item.get("categories") or []
-                mapping[ticker] = item.get("category") or (cats[0] if cats else "Uncategorized")
+        cursor = None
+        page_limit = max(1, min(int(max_pages), 20))
+        for _ in range(page_limit):
+            params = {"limit": 1000}
+            if cursor:
+                params["cursor"] = cursor
+            payload = self._get("series", params=params, timeout=(8, 25)).json()
+            for item in payload.get("series", []):
+                ticker = item.get("ticker")
+                if ticker:
+                    cats = item.get("categories") or []
+                    category = item.get("category") or (cats[0] if cats else None)
+                    if category:
+                        mapping[ticker] = category
+            cursor = payload.get("cursor")
+            if not cursor:
+                break
+        if not mapping:
+            raise ValueError("Kalshi series catalog returned no categorized series")
         return mapping
 
     def get_open_markets(self, max_pages=1):

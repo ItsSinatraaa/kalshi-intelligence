@@ -42,15 +42,20 @@ if raw:
         age_minutes = None
     if collector.get("state") == "ok":
         st.success(f"Saved market snapshot available · {len(raw)} markets · {age_minutes if age_minutes is not None else 'unknown'} minutes old")
+        st.caption(collector.get("message", "Collector completed successfully."))
+    elif collector.get("state") == "partial":
+        st.warning(f"Market snapshot saved with partial data · {len(raw)} markets · {age_minutes if age_minutes is not None else 'unknown'} minutes old")
+        st.caption(collector.get("message", "Some optional market data could not be refreshed."))
     elif collector.get("state") == "rate_limited":
         st.warning(f"Kalshi rate limit active. Showing the last saved snapshot ({age_minutes if age_minutes is not None else 'unknown'} minutes old). Verify all prices independently.")
+        st.caption(collector.get("message", "The regular market refresh is rate-limited."))
     elif collector.get("state") == "error":
         st.warning(f"Collector issue: {collector.get('message', 'Unknown error')} Showing last saved snapshot ({age_minutes if age_minutes is not None else 'unknown'} minutes old).")
     else:
         st.info(f"Market snapshot loaded · {age_minutes if age_minutes is not None else 'unknown'} minutes old.")
 else:
     st.warning(collector.get("message", "Waiting for the first market snapshot."))
-    st.info("The collector makes one small market-list request per scan. Series categories are cached separately and refreshed at most once per day, so a category lookup failure cannot discard a successful market snapshot.")
+    st.info("The collector requests regular markets every 15 minutes, refreshes Exotics separately once per hour, and refreshes the series category catalog daily. It keeps the last successful snapshot if an optional feed is temporarily unavailable.")
     st.stop()
 
 df = pd.DataFrame([market_row(m) for m in raw])
@@ -82,7 +87,7 @@ g4.metric("Approved paper exposure", f"${approved_exposure:.2f}")
 st.caption("For a purchased binary contract, the full purchase cost plus fees can be lost. Therefore the $5 maximum-loss rule is stricter than the $15 absolute position-cost ceiling. The $250 is a simulation setting, not a deposit or connected account balance.")
 
 st.subheader("All-category market scanner")
-st.caption("This snapshot contains up to 1,000 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from a separately cached series catalog (refreshed about once per day). Snapshot prices are not a live order book.")
+st.caption("This snapshot contains up to 1,000 regular open markets plus a separately cached Exotics/multivariate set. The two feeds are intentionally separated so newly-created combo markets cannot crowd out other categories. The series category catalog is cached daily. Snapshot prices are not a live order book and this is not necessarily the entire Kalshi catalog.")
 category_counts = view["category"].value_counts().rename_axis("Category").reset_index(name="Markets")
 st.dataframe(category_counts, use_container_width=True, hide_index=True)
 st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid", "no_ask", "spread_cents", "volume_24h", "open_interest", "close_time"]],

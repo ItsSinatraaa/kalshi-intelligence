@@ -1,13 +1,23 @@
-import os, sqlite3, json
+import os
+import sqlite3
+import json
 from datetime import datetime, timezone
 from .config import DATABASE_PATH
 
+
 def db():
-    folder=os.path.dirname(DATABASE_PATH)
-    if folder: os.makedirs(folder, exist_ok=True)
-    c=sqlite3.connect(DATABASE_PATH, timeout=20, check_same_thread=False)
-    c.row_factory=sqlite3.Row
+    folder = os.path.dirname(DATABASE_PATH)
+    if folder:
+        os.makedirs(folder, exist_ok=True)
+    c = sqlite3.connect(DATABASE_PATH, timeout=20, check_same_thread=False)
+    c.row_factory = sqlite3.Row
     return c
+
+
+def _ensure_mve_snapshot_table(conn):
+    conn.execute("""CREATE TABLE IF NOT EXISTS mve_market_snapshot(
+        id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, attempted TEXT NOT NULL, payload TEXT NOT NULL)""")
+
 
 def init():
     with db() as c:
@@ -19,54 +29,100 @@ def init():
         id INTEGER PRIMARY KEY, scanned TEXT, count INTEGER, environment TEXT)""")
         c.execute("""CREATE TABLE IF NOT EXISTS market_snapshot(
         id INTEGER PRIMARY KEY CHECK (id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS mve_market_snapshot(
+        id INTEGER PRIMARY KEY CHECK (id=1), saved TEXT NOT NULL, attempted TEXT NOT NULL, payload TEXT NOT NULL)""")
         c.execute("""CREATE TABLE IF NOT EXISTS collector_state(
             id INTEGER PRIMARY KEY CHECK(id=1), state TEXT, checked TEXT,
             message TEXT, cooldown_until REAL, failure_count INTEGER DEFAULT 0)""")
-        # Safe schema migration for databases created by earlier releases.
         columns = {row[1] for row in c.execute("PRAGMA table_info(collector_state)")}
         if "failure_count" not in columns:
             c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
         c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
             id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
 
+
 def log_scan(count, env):
-    with db() as c: c.execute("INSERT INTO scans(scanned,count,environment) VALUES(?,?,?)",
-        (datetime.now(timezone.utc).isoformat(),count,env))
+    with db() as c:
+        c.execute("INSERT INTO scans(scanned,count,environment) VALUES(?,?,?)",
+                  (datetime.now(timezone.utc).isoformat(), count, env))
+
 
 def add_proposal(p):
     with db() as c:
-        cur=c.execute("""INSERT INTO proposals(created,ticker,title,side,entry,fair_yes,qty,
+        cur = c.execute("""INSERT INTO proposals(created,ticker,title,side,entry,fair_yes,qty,
         gross,fee,net,max_cost,rationale,status) VALUES(?,?,?,?,?,?,?,?,?,?,?,?, 'PENDING')""",
-        (datetime.now(timezone.utc).isoformat(),p["ticker"],p["title"],p["side"],p["entry"],
-         p["fair_yes"],p["qty"],p["gross"],p["fee"],p["net"],p["max_cost"],p["rationale"]))
+        (datetime.now(timezone.utc).isoformat(), p["ticker"], p["title"], p["side"], p["entry"],
+         p["fair_yes"], p["qty"], p["gross"], p["fee"], p["net"], p["max_cost"], p["rationale"]))
         return cur.lastrowid
 
-def decide(pid,status):
-    if status not in {"APPROVED_FOR_PAPER","REJECTED"}: raise ValueError("Invalid status")
+
+def decide(pid, status):
+    if status not in {"APPROVED_FOR_PAPER", "REJECTED"}:
+        raise ValueError("Invalid status")
     with db() as c:
         c.execute("UPDATE proposals SET status=?,decision=? WHERE id=? AND status='PENDING'",
-        (status,datetime.now(timezone.utc).isoformat(),pid))
+                  (status, datetime.now(timezone.utc).isoformat(), pid))
+
 
 def get_proposals():
-    with db() as c: return [dict(x) for x in c.execute("SELECT * FROM proposals ORDER BY id DESC LIMIT 300")]
+    with db() as c:
+        return [dict(x) for x in c.execute("SELECT * FROM proposals ORDER BY id DESC LIMIT 300")]
+
 
 def get_scans():
-    with db() as c: return [dict(x) for x in c.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 30")]
+    with db() as c:
+        return [dict(x) for x in c.execute("SELECT * FROM scans ORDER BY id DESC LIMIT 30")]
 
 
 def save_market_snapshot(markets):
-    """Persist last successful public market snapshot in the app database."""
-    payload=json.dumps(markets, separators=(",", ":"))
+    payload = json.dumps(markets, separators=(",", ":"))
     with db() as c:
-        c.execute("INSERT INTO market_snapshot(id,saved,payload) VALUES(1,?,?) ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload",
-                  (datetime.now(timezone.utc).isoformat(), payload))
+        c.execute("""INSERT INTO market_snapshot(id,saved,payload) VALUES(1,?,?)
+            ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,payload=excluded.payload""",
+            (datetime.now(timezone.utc).isoformat(), payload))
+
 
 def get_market_snapshot():
     with db() as c:
-        row=c.execute("SELECT saved,payload FROM market_snapshot WHERE id=1").fetchone()
-    if not row: return None, []
-    try: return row["saved"], json.loads(row["payload"])
-    except (ValueError, TypeError): return None, []
+        row = c.execute("SELECT saved,payload FROM market_snapshot WHERE id=1").fetchone()
+    if not row:
+        return None, []
+    try:
+        return row["saved"], json.loads(row["payload"])
+    except (ValueError, TypeError):
+        return None, []
+
+
+def save_multivariate_market_snapshot(markets):
+    """Save the slower-refreshing MVE/Exotics set independently of regular markets."""
+    now = datetime.now(timezone.utc).isoformat()
+    payload = json.dumps(markets, separators=(",", ":"))
+    with db() as c:
+        _ensure_mve_snapshot_table(c)
+        c.execute("""INSERT INTO mve_market_snapshot(id,saved,attempted,payload) VALUES(1,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET saved=excluded.saved,attempted=excluded.attempted,payload=excluded.payload""",
+            (now, now, payload))
+
+
+def mark_multivariate_attempt():
+    """Record an MVE attempt without making a failed fetch look like fresh data."""
+    now = datetime.now(timezone.utc).isoformat()
+    with db() as c:
+        _ensure_mve_snapshot_table(c)
+        c.execute("""INSERT INTO mve_market_snapshot(id,saved,attempted,payload) VALUES(1,'',?,'[]')
+            ON CONFLICT(id) DO UPDATE SET attempted=excluded.attempted""", (now,))
+
+
+def get_multivariate_market_snapshot():
+    with db() as c:
+        _ensure_mve_snapshot_table(c)
+        row = c.execute("SELECT saved,attempted,payload FROM mve_market_snapshot WHERE id=1").fetchone()
+    if not row:
+        return None, None, []
+    try:
+        return row["saved"] or None, row["attempted"] or None, json.loads(row["payload"])
+    except (ValueError, TypeError):
+        return None, row["attempted"] or None, []
 
 
 def save_collector_status(status):

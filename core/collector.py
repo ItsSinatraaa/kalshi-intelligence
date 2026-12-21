@@ -86,7 +86,7 @@ def _collect_once():
         })
 
         client = KalshiClient()
-        markets = client.get_open_markets(max_pages=2)
+        markets = client.get_open_markets(max_pages=1)
 
         categories_saved_at, cached_categories = get_series_categories_snapshot()
         category_note = ""
@@ -98,10 +98,9 @@ def _collect_once():
             except Exception as category_exc:
                 # A category lookup must never discard a successfully fetched market page.
                 category_note = f" Category refresh unavailable ({type(category_exc).__name__}); using cached labels."
-                # Throttle a repeatedly failing category lookup too; keep the last known
-                # mapping and wait until the next daily refresh window before retrying.
-                save_series_categories(cached_categories)
-                logger.warning("Series-category refresh failed; keeping market snapshot: %s", category_exc)
+                # Do not rewrite the cache timestamp on failure. Doing so would make an
+                # incomplete category map look fresh for another 24 hours.
+                logger.warning("Series-category refresh failed; keeping the previous category cache: %s", category_exc)
 
         _apply_categories(markets, cached_categories)
         save_market_snapshot(markets)

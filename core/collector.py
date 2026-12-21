@@ -26,7 +26,7 @@ COLLECT_INTERVAL = 900                 # ordinary market scan every 15 minutes
 MVE_REFRESH_SECONDS = 60 * 60         # Exotics feed refreshed once per hour
 CATEGORY_CACHE_SECONDS = 24 * 60 * 60 # series catalog refreshed daily
 CATEGORY_RETRY_SECONDS = 6 * 60 * 60 # don't hammer /series if it is rate-limited
-BACKOFF_SECONDS = (60, 180, 300, 600, 900, 1800)
+BACKOFF_SECONDS = (30, 60, 120, 300, 600, 900)
 _lock = threading.Lock()
 _collect_lock = threading.Lock()
 _started = False
@@ -124,7 +124,7 @@ def _merge_markets(regular, mve):
 
 
 def _collect_once():
-    """Collect regular and Exotics feeds independently; one failure never hides the other."""
+    """Collect regular and Exotics feeds independently so either can survive a 429."""
     global _last_category_attempt
     if not _collect_lock.acquire(blocking=False):
         logger.info("Collector skipped: another collection is already running.")
@@ -136,48 +136,56 @@ def _collect_once():
         failure_count = int(previous.get("failure_count") or 0)
         started = datetime.now(timezone.utc).isoformat()
         save_collector_status({
-            "state": "collecting", "checked": started,
-            "message": "Collecting regular and Exotics feeds independently.",
-            "failure_count": failure_count, "cooldown_until": 0,
+            "state": "collecting",
+            "checked": started,
+            "message": "Refreshing regular markets and checking the independent Exotics feed.",
+            "failure_count": failure_count,
+            "cooldown_until": 0,
         })
         client = KalshiClient()
         notes = []
-        errors = []
+        regular_error = None
         regular_markets = None
-        fresh_mve = None
 
-        # Each feed has its own exception boundary. A 429 on /markets must not
-        # prevent an attempt to refresh /events/multivariate, or erase its cache.
+        # Feed 1: ordinary markets. A failure here must not skip Exotics.
         try:
             regular_markets = client.get_open_markets(max_pages=1)
-            save_market_snapshot(regular_markets)
-            logger.info("Regular feed saved: %s markets", len(regular_markets))
         except Exception as exc:
-            errors.append(exc)
-            notes.append(f"Regular feed unavailable ({type(exc).__name__}); retained its last snapshot.")
-            logger.warning("Regular market feed failed: %s", exc)
+            regular_error = exc
+            notes.append(f"Regular market feed unavailable ({type(exc).__name__}); retained its last snapshot.")
+            logger.warning("Regular market refresh failed; Exotics will still be checked: %s", exc)
 
+        # Refresh category metadata only when the regular feed succeeded.
         categories_saved_at, cached_categories = get_series_categories_snapshot()
-        should_refresh_categories = (
-            _categories_are_stale(categories_saved_at)
-            or _category_map_is_suspicious(cached_categories)
-        ) and (_last_category_attempt == 0.0 or time.monotonic() - _last_category_attempt >= CATEGORY_RETRY_SECONDS)
-        if should_refresh_categories:
-            _last_category_attempt = time.monotonic()
-            try:
-                fresh_categories = client.get_series_categories()
-                if _category_map_is_suspicious(fresh_categories):
-                    raise ValueError(f"Series catalog is incomplete: {len(fresh_categories)} series")
-                save_series_categories(fresh_categories)
-                cached_categories = fresh_categories
-                logger.info("Series catalog refreshed: %s series / %s categories",
-                            len(cached_categories), len(set(cached_categories.values())))
-            except Exception as exc:
-                notes.append(f"Series-category refresh unavailable ({type(exc).__name__}); retained previous categories.")
-                logger.warning("Series-category refresh failed: %s", exc)
-                if getattr(getattr(exc, "response", None), "status_code", None) == 429:
-                    errors.append(exc)
+        if regular_markets is not None:
+            should_refresh_categories = (
+                _categories_are_stale(categories_saved_at)
+                or _category_map_is_suspicious(cached_categories)
+            ) and (
+                _last_category_attempt == 0.0
+                or time.monotonic() - _last_category_attempt >= CATEGORY_RETRY_SECONDS
+            )
+            if should_refresh_categories:
+                _last_category_attempt = time.monotonic()
+                try:
+                    fresh_categories = client.get_series_categories()
+                    if _category_map_is_suspicious(fresh_categories):
+                        raise ValueError(
+                            f"Series catalog is incomplete: {len(fresh_categories)} series, "
+                            f"{len(set(fresh_categories.values()))} categories"
+                        )
+                    save_series_categories(fresh_categories)
+                    cached_categories = fresh_categories
+                    logger.info("Series catalog refreshed: %s series / %s categories",
+                                len(cached_categories), len(set(cached_categories.values())))
+                except Exception as category_exc:
+                    notes.append(
+                        f"Series-category refresh unavailable ({type(category_exc).__name__}); "
+                        "kept the previous category map."
+                    )
+                    logger.warning("Series-category refresh failed; retaining prior cache: %s", category_exc)
 
+        # Feed 2: Exotics/MVE. This block always runs, even when /markets is 429.
         mve_saved_at, mve_attempted_at, cached_mve = get_multivariate_market_snapshot()
         mve_age = _age_seconds(mve_saved_at)
         attempt_age = _age_seconds(mve_attempted_at)
@@ -189,47 +197,64 @@ def _collect_once():
                 fresh_mve = client.get_open_multivariate_markets(max_pages=1)
                 save_multivariate_market_snapshot(fresh_mve)
                 cached_mve = fresh_mve
+                mve_saved_at = datetime.now(timezone.utc).isoformat()
                 mve_age = 0
-                logger.info("Exotics feed saved: %s markets", len(cached_mve))
-            except Exception as exc:
-                errors.append(exc)
-                notes.append(f"Exotics feed unavailable ({type(exc).__name__}); retained its last successful snapshot.")
-                logger.warning("Exotics feed failed independently: %s", exc)
+                logger.info("Exotics/MVE snapshot refreshed independently: %s open markets", len(cached_mve))
+            except Exception as mve_exc:
+                notes.append(
+                    f"Exotics refresh unavailable ({type(mve_exc).__name__}); "
+                    "retained the last successful Exotics snapshot."
+                )
+                logger.warning("Exotics/MVE refresh failed independently: %s", mve_exc)
 
-        # Rebuild the combined display snapshot from fresh data where available,
-        # otherwise use the independently persisted previous feed snapshots.
-        if regular_markets is None:
-            _, regular_markets = get_market_snapshot()
-        markets = _merge_markets(regular_markets or [], cached_mve or [])
-        markets, category_matches = _apply_categories(markets, cached_categories)
-        save_market_snapshot(markets)
-        log_scan(len(markets), KALSHI_ENV)
+        # Only update the regular snapshot timestamp when the regular feed itself
+        # succeeded. The UI reads the MVE snapshot separately.
+        if regular_markets is not None:
+            markets, category_matches = _apply_categories(regular_markets, cached_categories)
+            save_market_snapshot(markets)
+            log_scan(len(markets), KALSHI_ENV)
+            logger.info("Saved %s regular open markets; category matches %s/%s.",
+                        len(markets), category_matches, len(markets))
 
-        if errors:
-            # Respect server Retry-After if present; otherwise bounded backoff.
-            next_failure = min(failure_count + 1, len(BACKOFF_SECONDS))
-            delay = max(_retry_seconds(exc, next_failure) for exc in errors)
-            has_429 = any(getattr(getattr(exc, "response", None), "status_code", None) == 429
-                          or "429" in str(exc) for exc in errors)
-            state = "rate_limited" if has_429 else "partial"
-            message = (f"Saved {len(markets)} combined markets; one or more feeds are unavailable. "
-                       + " ".join(notes) + f" Next retry in about {delay} seconds.")
+        if regular_error is not None:
+            previous_status = get_collector_status() or {}
+            next_failure = min(int(previous_status.get("failure_count") or failure_count) + 1,
+                               len(BACKOFF_SECONDS))
+            status_code = getattr(getattr(regular_error, "response", None), "status_code", None)
+            is_429 = status_code == 429 or "HTTP 429" in str(regular_error) or "429 Client Error" in str(regular_error)
+            delay = _retry_seconds(regular_error, next_failure)
+            message = (
+                f"Regular Kalshi feed rate-limited (HTTP 429); retrying in about {delay} seconds."
+                if is_429 else
+                f"Regular market feed failed ({type(regular_error).__name__}); retrying in about {delay} seconds."
+            )
+            if cached_mve:
+                message += f" Exotics feed independently has {len(cached_mve)} saved markets."
+            if notes:
+                message += " " + " ".join(notes)
             save_collector_status({
-                "state": state, "checked": datetime.now(timezone.utc).isoformat(),
-                "message": message, "failure_count": next_failure,
+                "state": "rate_limited" if is_429 else "partial",
+                "checked": datetime.now(timezone.utc).isoformat(),
+                "message": message,
+                "failure_count": next_failure,
                 "cooldown_until": time.time() + delay,
             })
             logger.warning(message)
             return delay
 
-        message = (f"Saved {len(markets)} open markets: {len(regular_markets or [])} regular + "
-                   f"{len(cached_mve or [])} Exotics/MVE cached; {category_matches}/{len(markets)} category matches.")
+        mve_age_minutes = int(mve_age / 60) if mve_age is not None else None
+        message = (
+            f"Regular feed saved {len(regular_markets)} markets; Exotics/MVE cache has "
+            f"{len(cached_mve)} markets ({mve_age_minutes if mve_age_minutes is not None else 'not yet available'} minutes old)."
+        )
         if notes:
             message += " " + " ".join(notes)
         save_collector_status({
             "state": "partial" if notes else "ok",
             "checked": datetime.now(timezone.utc).isoformat(),
-            "message": message, "failure_count": 0, "cooldown_until": 0,
+            "message": message,
+            "failure_count": 0,
+            "cooldown_until": 0,
         })
         logger.info(message)
         return COLLECT_INTERVAL
@@ -237,22 +262,29 @@ def _collect_once():
     except Exception as exc:
         previous = get_collector_status() or {}
         failure_count = min(int(previous.get("failure_count") or 0) + 1, len(BACKOFF_SECONDS))
+        status_code = getattr(getattr(exc, "response", None), "status_code", None)
+        is_429 = status_code == 429 or "HTTP 429" in str(exc) or "429 Client Error" in str(exc)
         delay = _retry_seconds(exc, failure_count)
-        is_429 = getattr(getattr(exc, "response", None), "status_code", None) == 429 or "429" in str(exc)
         state = "rate_limited" if is_429 else "error"
-        message = f"Market collection failed ({type(exc).__name__}); retrying in about {delay} seconds."
+        message = (
+            f"Kalshi rate limit active (HTTP 429). Retrying in about {delay} seconds."
+            if is_429 else
+            f"Market collection failed ({type(exc).__name__}). Retrying in about {delay} seconds."
+        )
         save_collector_status({
-            "state": state, "checked": datetime.now(timezone.utc).isoformat(),
-            "message": message, "failure_count": failure_count,
+            "state": state,
+            "checked": datetime.now(timezone.utc).isoformat(),
+            "message": message,
+            "failure_count": failure_count,
             "cooldown_until": time.time() + delay,
         })
         logger.warning("%s Detail: %s", message, exc)
         return delay
+
     finally:
         if client is not None:
             client.close()
         _collect_lock.release()
-
 
 def _worker():
     next_wait = 0

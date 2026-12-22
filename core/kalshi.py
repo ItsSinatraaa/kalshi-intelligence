@@ -69,19 +69,34 @@ class KalshiClient:
         return None
 
     def get_series_categories(self):
-        """Fetch the series catalog once; /series is a catalog response, not a cursor page."""
-        payload = self._get("series", timeout=(8, 25)).json()
+        """Fetch the complete paginated series catalog and map each series to its category."""
         mapping = {}
-        for item in payload.get("series", []):
-            ticker = item.get("ticker")
-            category = self._category_value(item)
-            if ticker and category:
-                mapping[str(ticker)] = category
+        cursor = None
+        # Kalshi paginates /series. Reading only the first page can leave the
+        # dashboard with a misleading partial category list (often just Sports).
+        for _ in range(20):
+            params = {"limit": 1000}
+            if cursor:
+                params["cursor"] = cursor
+            payload = self._get("series", params=params, timeout=(8, 25)).json()
+            for item in payload.get("series", []):
+                ticker = item.get("ticker")
+                category = self._category_value(item)
+                if ticker and category:
+                    mapping[str(ticker)] = category
+            cursor = payload.get("cursor")
+            if not cursor:
+                break
         if not mapping:
             raise ValueError("Kalshi series catalog returned no categorized series")
         distinct = sorted({v for v in mapping.values()})
         logger.info("Loaded %s categorized series across %s categories: %s",
-                    len(mapping), len(distinct), ", ".join(distinct[:20]))
+                    len(mapping), len(distinct), ", ".join(distinct[:30]))
+        if len(distinct) < 3:
+            raise ValueError(
+                f"Kalshi series catalog looks incomplete: {len(mapping)} series across "
+                f"{len(distinct)} categories"
+            )
         return mapping
 
     def _get_open_markets(self, mve_filter, max_pages=1):

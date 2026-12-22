@@ -18,3 +18,10 @@ Important:
 - This is a code-level resilience update. It does not guarantee Render's outbound IP will be accepted by Kalshi.
 - No live order placement is included or enabled.
 - Keep the existing Render persistent disk attached during deployment.
+
+
+Exotics retry correction (Dec 21, 2026)
+- Successful Exotics snapshots retain the one-hour refresh cadence.
+- If the first Exotics fetch fails and there is no saved snapshot, the retry block is now five minutes rather than one hour.
+- Regular-market HTTP 429 handling still does not skip the Exotics fetch block.
+- Added a regression test for the separate five-minute failed-fetch retry window.

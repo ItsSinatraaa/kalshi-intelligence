@@ -101,6 +101,12 @@ class CollectorFlowTests(unittest.TestCase):
         log_scan.assert_called_once()
         fake_client.close.assert_called_once()
 
+
+    def test_failed_exotics_fetch_uses_five_minute_retry_window(self):
+        self.assertEqual(collector.MVE_FAILED_RETRY_SECONDS, 300)
+        # A failed first attempt is blocked only briefly, not for the full hourly cadence.
+        self.assertLess(collector.MVE_FAILED_RETRY_SECONDS, collector.MVE_REFRESH_SECONDS)
+
     def test_429_sets_first_retry_in_short_backoff(self):
         fake_response = Mock()
         fake_response.status_code = 429

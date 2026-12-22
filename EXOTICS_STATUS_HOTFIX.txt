@@ -1,0 +1,19 @@
+Kalshi Exotics status hotfix
+
+Root cause:
+The nested /events/multivariate endpoint reports tradable markets with status="active".
+The old client filtered for status="open", so it discarded all tradable Exotics markets.
+
+Changes:
+- Accept status="active" (and legacy "open") for nested MVE markets.
+- Retry an empty Exotics cache after five minutes instead of waiting for the hourly refresh.
+- Show Exotics feed count and last successful snapshot age in the dashboard.
+- Always list Exotics in the category filter; default to it when data exists.
+
+Replace exactly these files in the GitHub repository:
+- app.py
+- core/kalshi.py
+- core/collector.py
+
+The new test_exotics_status.py is a regression test and can also be uploaded.
+No storage schema change. Preserve the existing Render persistent disk.

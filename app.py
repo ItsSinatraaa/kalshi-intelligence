@@ -38,9 +38,8 @@ saved_at, raw = get_market_snapshot()
 # Merge them into the same dashboard dataset so the category selector and scanner
 # expose Exotics alongside the regular categories.
 exotics_saved_at, exotics_attempted_at, exotics_raw = get_multivariate_market_snapshot()
-exotics_raw = list(exotics_raw or [])
 raw = list(raw or [])
-for market in exotics_raw:
+for market in (exotics_raw or []):
     item = dict(market)
     item["category"] = "Exotics"
     raw.append(item)
@@ -71,6 +70,24 @@ else:
     st.info("The collector makes one small market-list request per scan. Series categories are cached separately and refreshed at most once per day, so a category lookup failure cannot discard a successful market snapshot.")
     st.stop()
 
+# Report the separate Exotics feed explicitly. Its markets are merged above when
+# present, and an empty cache remains visible as a feed-health issue, not a UI mystery.
+try:
+    exotics_age_minutes = None
+    if exotics_saved_at:
+        exotics_dt = datetime.fromisoformat(exotics_saved_at.replace("Z", "+00:00"))
+        exotics_age_minutes = max(0, int((datetime.now(timezone.utc) - exotics_dt).total_seconds() / 60))
+except Exception:
+    exotics_age_minutes = None
+st.subheader("Exotics / multivariate feed")
+ex1, ex2 = st.columns(2)
+ex1.metric("Open Exotics markets", f"{len(exotics_raw or []):,}")
+ex2.metric("Last successful Exotics snapshot", f"{exotics_age_minutes} min ago" if exotics_age_minutes is not None else "Not yet available")
+if exotics_raw:
+    st.success(f"Exotics feed contains {len(exotics_raw):,} saved markets.")
+else:
+    st.warning(f"No tradable Exotics markets are currently saved. Last attempt: {exotics_attempted_at or 'No recorded attempt'}. The collector retries an empty or failed Exotics feed separately.")
+
 df = pd.DataFrame([market_row(m) for m in raw])
 if df.empty:
     st.warning("No open markets were present in the saved snapshot.")
@@ -78,8 +95,9 @@ if df.empty:
 view = df[(df.volume_24h >= min_volume) & (df.spread_cents.isna() | (df.spread_cents <= max_spread))]
 # Build the selector from the complete snapshot, not the volume/spread-filtered view.
 # Otherwise a category whose markets currently fail those filters disappears from the menu.
-category_options = ["All categories"] + sorted(df["category"].dropna().astype(str).unique().tolist())
-default_category = "Exotics" if "Exotics" in category_options else "All categories"
+available_categories = sorted(df["category"].dropna().astype(str).unique().tolist())
+category_options = ["All categories"] + sorted(set(available_categories + ["Exotics"]))
+default_category = "Exotics" if exotics_raw else "All categories"
 selected_category = st.sidebar.selectbox("Category view", category_options, index=category_options.index(default_category))
 if selected_category != "All categories":
     view = view[view.category == selected_category]
@@ -104,6 +122,8 @@ st.caption("For a purchased binary contract, the full purchase cost plus fees ca
 st.subheader("All-category market scanner")
 st.caption("This snapshot contains up to 1,000 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from a separately cached series catalog (refreshed about once per day). Snapshot prices are not a live order book.")
 category_counts = view["category"].value_counts().rename_axis("Category").reset_index(name="Markets")
+if selected_category == "All categories" and "Exotics" not in set(category_counts.get("Category", [])):
+    category_counts = pd.concat([category_counts, pd.DataFrame([{"Category": "Exotics", "Markets": 0}])], ignore_index=True)
 st.dataframe(category_counts, use_container_width=True, hide_index=True)
 st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid", "no_ask", "spread_cents", "volume_24h", "open_interest", "close_time"]],
              use_container_width=True, hide_index=True,
@@ -112,41 +132,6 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "no_bid": st.column_config.NumberColumn(format="$%.3f"),
                             "no_ask": st.column_config.NumberColumn(format="$%.3f"),
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
-
-# Dedicated Exotics display. Keep this independent of the regular-market table so
-# an empty or rate-limited MVE feed is visible rather than silently disappearing.
-st.divider()
-st.subheader("Exotics / Multivariate Market Scanner")
-try:
-    exotics_age = None
-    if exotics_saved_at:
-        exotics_dt = datetime.fromisoformat(exotics_saved_at.replace("Z", "+00:00"))
-        exotics_age = max(0, int((datetime.now(timezone.utc) - exotics_dt).total_seconds() / 60))
-except Exception:
-    exotics_age = None
-try:
-    exotics_attempt_text = (
-        datetime.fromisoformat(exotics_attempted_at.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M UTC")
-        if exotics_attempted_at else "No attempt recorded"
-    )
-except Exception:
-    exotics_attempt_text = "Attempt time unavailable"
-
-exotics_df = pd.DataFrame([market_row(m) for m in exotics_raw]) if exotics_raw else pd.DataFrame()
-if not exotics_df.empty:
-    exotics_df["category"] = "Exotics"
-    st.success(f"Saved Exotics snapshot · {len(exotics_df):,} open markets · {exotics_age if exotics_age is not None else 'unknown'} minutes old")
-    st.caption(f"Last collection attempt: {exotics_attempt_text}. Exotics data is stored separately from the regular market feed.")
-    st.dataframe(exotics_df[["ticker", "title", "yes_bid", "yes_ask", "no_bid", "no_ask", "spread_cents", "volume_24h", "open_interest", "close_time"]],
-                 use_container_width=True, hide_index=True,
-                 column_config={"yes_bid": st.column_config.NumberColumn(format="$%.3f"),
-                                "yes_ask": st.column_config.NumberColumn(format="$%.3f"),
-                                "no_bid": st.column_config.NumberColumn(format="$%.3f"),
-                                "no_ask": st.column_config.NumberColumn(format="$%.3f"),
-                                "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
-else:
-    st.warning("No Exotics markets are currently saved. The dedicated multivariate feed has not yet produced a usable snapshot.")
-    st.caption(f"Last collection attempt: {exotics_attempt_text}. This is separate from the regular market feed; an empty table does not mean Kalshi has no Exotics markets.")
 
 st.divider()
 st.subheader("Build a trade proposal")

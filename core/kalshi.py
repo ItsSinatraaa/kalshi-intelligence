@@ -69,34 +69,19 @@ class KalshiClient:
         return None
 
     def get_series_categories(self):
-        """Fetch the complete paginated series catalog and map each series to its category."""
+        """Fetch the series catalog once; /series is a catalog response, not a cursor page."""
+        payload = self._get("series", timeout=(8, 25)).json()
         mapping = {}
-        cursor = None
-        # Kalshi paginates /series. Reading only the first page can leave the
-        # dashboard with a misleading partial category list (often just Sports).
-        for _ in range(20):
-            params = {"limit": 1000}
-            if cursor:
-                params["cursor"] = cursor
-            payload = self._get("series", params=params, timeout=(8, 25)).json()
-            for item in payload.get("series", []):
-                ticker = item.get("ticker")
-                category = self._category_value(item)
-                if ticker and category:
-                    mapping[str(ticker)] = category
-            cursor = payload.get("cursor")
-            if not cursor:
-                break
+        for item in payload.get("series", []):
+            ticker = item.get("ticker")
+            category = self._category_value(item)
+            if ticker and category:
+                mapping[str(ticker)] = category
         if not mapping:
             raise ValueError("Kalshi series catalog returned no categorized series")
         distinct = sorted({v for v in mapping.values()})
         logger.info("Loaded %s categorized series across %s categories: %s",
-                    len(mapping), len(distinct), ", ".join(distinct[:30]))
-        if len(distinct) < 3:
-            raise ValueError(
-                f"Kalshi series catalog looks incomplete: {len(mapping)} series across "
-                f"{len(distinct)} categories"
-            )
+                    len(mapping), len(distinct), ", ".join(distinct[:20]))
         return mapping
 
     def _get_open_markets(self, mve_filter, max_pages=1):
@@ -149,7 +134,11 @@ class KalshiClient:
                     if not ticker:
                         continue
 
-                    if market.get("status") != "open":
+                    # Important: Kalshi's nested MVE response uses the lifecycle
+                    # status "active" for a tradable market. The /markets query
+                    # filter value "open" is not the response status vocabulary.
+                    market_status = str(market.get("status") or "").strip().lower()
+                    if market_status not in {"active", "open"}:
                         continue
 
                     item = dict(market)
@@ -164,7 +153,7 @@ class KalshiClient:
                 break
 
         logger.info(
-            "Fetched %s open Exotics markets from /events/multivariate",
+            "Fetched %s tradable Exotics markets from /events/multivariate",
             len(found),
         )
         return list(found.values())

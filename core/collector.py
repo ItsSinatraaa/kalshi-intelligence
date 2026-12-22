@@ -23,7 +23,8 @@ from .config import KALSHI_ENV
 
 logger = logging.getLogger(__name__)
 COLLECT_INTERVAL = 900                 # ordinary market scan every 15 minutes
-MVE_REFRESH_SECONDS = 60 * 60         # Exotics feed refreshed once per hour
+MVE_REFRESH_SECONDS = 60 * 60         # Populated Exotics feed refreshed hourly
+MVE_EMPTY_RETRY_SECONDS = 5 * 60      # Empty/failed Exotics feed retries independently
 CATEGORY_CACHE_SECONDS = 24 * 60 * 60 # series catalog refreshed daily
 CATEGORY_RETRY_SECONDS = 6 * 60 * 60 # don't hammer /series if it is rate-limited
 BACKOFF_SECONDS = (30, 60, 120, 300, 600, 900)
@@ -66,6 +67,17 @@ def _age_seconds(saved_at):
 def _categories_are_stale(saved_at):
     age = _age_seconds(saved_at)
     return age is None or age >= CATEGORY_CACHE_SECONDS
+
+
+def _mve_refresh_due(saved_at, attempted_at, markets):
+    """Refresh populated Exotics hourly; retry empty/failed feeds after five minutes."""
+    attempt_age = _age_seconds(attempted_at)
+    if attempt_age is not None and attempt_age < MVE_EMPTY_RETRY_SECONDS:
+        return False
+    if not markets:
+        return True
+    saved_age = _age_seconds(saved_at)
+    return saved_age is None or saved_age >= MVE_REFRESH_SECONDS
 
 
 def _category_map_is_suspicious(mapping):
@@ -188,10 +200,10 @@ def _collect_once():
         # Feed 2: Exotics/MVE. This block always runs, even when /markets is 429.
         mve_saved_at, mve_attempted_at, cached_mve = get_multivariate_market_snapshot()
         mve_age = _age_seconds(mve_saved_at)
-        attempt_age = _age_seconds(mve_attempted_at)
-        mve_due = mve_age is None or mve_age >= MVE_REFRESH_SECONDS
-        retry_blocked = attempt_age is not None and attempt_age < MVE_REFRESH_SECONDS and mve_age is None
-        if mve_due and not retry_blocked:
+        # Old empty snapshots may have been created by the previous status filter,
+        # which incorrectly discarded tradable MVE markets reported as "active".
+        mve_due = _mve_refresh_due(mve_saved_at, mve_attempted_at, cached_mve)
+        if mve_due:
             mark_multivariate_attempt()
             try:
                 fresh_mve = client.get_open_multivariate_markets(max_pages=1)

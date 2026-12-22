@@ -38,8 +38,9 @@ saved_at, raw = get_market_snapshot()
 # Merge them into the same dashboard dataset so the category selector and scanner
 # expose Exotics alongside the regular categories.
 exotics_saved_at, exotics_attempted_at, exotics_raw = get_multivariate_market_snapshot()
+exotics_raw = list(exotics_raw or [])
 raw = list(raw or [])
-for market in (exotics_raw or []):
+for market in exotics_raw:
     item = dict(market)
     item["category"] = "Exotics"
     raw.append(item)
@@ -111,6 +112,41 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "no_bid": st.column_config.NumberColumn(format="$%.3f"),
                             "no_ask": st.column_config.NumberColumn(format="$%.3f"),
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
+
+# Dedicated Exotics display. Keep this independent of the regular-market table so
+# an empty or rate-limited MVE feed is visible rather than silently disappearing.
+st.divider()
+st.subheader("Exotics / Multivariate Market Scanner")
+try:
+    exotics_age = None
+    if exotics_saved_at:
+        exotics_dt = datetime.fromisoformat(exotics_saved_at.replace("Z", "+00:00"))
+        exotics_age = max(0, int((datetime.now(timezone.utc) - exotics_dt).total_seconds() / 60))
+except Exception:
+    exotics_age = None
+try:
+    exotics_attempt_text = (
+        datetime.fromisoformat(exotics_attempted_at.replace("Z", "+00:00")).strftime("%Y-%m-%d %H:%M UTC")
+        if exotics_attempted_at else "No attempt recorded"
+    )
+except Exception:
+    exotics_attempt_text = "Attempt time unavailable"
+
+exotics_df = pd.DataFrame([market_row(m) for m in exotics_raw]) if exotics_raw else pd.DataFrame()
+if not exotics_df.empty:
+    exotics_df["category"] = "Exotics"
+    st.success(f"Saved Exotics snapshot · {len(exotics_df):,} open markets · {exotics_age if exotics_age is not None else 'unknown'} minutes old")
+    st.caption(f"Last collection attempt: {exotics_attempt_text}. Exotics data is stored separately from the regular market feed.")
+    st.dataframe(exotics_df[["ticker", "title", "yes_bid", "yes_ask", "no_bid", "no_ask", "spread_cents", "volume_24h", "open_interest", "close_time"]],
+                 use_container_width=True, hide_index=True,
+                 column_config={"yes_bid": st.column_config.NumberColumn(format="$%.3f"),
+                                "yes_ask": st.column_config.NumberColumn(format="$%.3f"),
+                                "no_bid": st.column_config.NumberColumn(format="$%.3f"),
+                                "no_ask": st.column_config.NumberColumn(format="$%.3f"),
+                                "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
+else:
+    st.warning("No Exotics markets are currently saved. The dedicated multivariate feed has not yet produced a usable snapshot.")
+    st.caption(f"Last collection attempt: {exotics_attempt_text}. This is separate from the regular market feed; an empty table does not mean Kalshi has no Exotics markets.")
 
 st.divider()
 st.subheader("Build a trade proposal")

@@ -17,10 +17,10 @@ def screen_candidate(market, min_volume=100, max_spread_cents=12):
     """Return a deterministic screening record or None; this is not a forecast."""
     ticker = str(market.get("ticker") or "")
     title = str(market.get("title") or market.get("subtitle") or "")
-    bid = D(market.get("yes_bid_dollars"))
-    ask = D(market.get("yes_ask_dollars"))
-    volume = D(market.get("volume_24h_fp"))
-    oi = D(market.get("open_interest_fp"))
+    bid = D(market.get("yes_bid_dollars", market.get("yes_bid")))
+    ask = D(market.get("yes_ask_dollars", market.get("yes_ask")))
+    volume = D(market.get("volume_24h_fp", market.get("volume_24h")))
+    oi = D(market.get("open_interest_fp", market.get("open_interest")))
     if not ticker or not title or not (0 < bid < 1 and 0 < ask < 1 and ask >= bid):
         return None
     spread = (ask - bid) * 100

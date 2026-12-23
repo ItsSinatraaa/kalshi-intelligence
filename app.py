@@ -8,6 +8,7 @@ from core.storage import (init, log_scan, add_proposal, decide, get_proposals,
                           get_scans, get_market_snapshot, get_collector_status,
                           get_multivariate_market_snapshot)
 from core.collector import start_collector, request_refresh
+from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
 from core.storage import save_ai_research, get_ai_research
@@ -20,6 +21,7 @@ MAX_TOTAL_EXPOSURE = 50.00
 st.set_page_config(page_title="Kalshi Intelligence", page_icon="📈", layout="wide")
 init()
 start_collector()
+start_automation()
 st.title("Kalshi Market Intelligence")
 st.caption("Market research and paper-trade approval dashboard · No live orders are submitted")
 

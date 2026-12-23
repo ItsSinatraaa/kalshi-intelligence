@@ -11,7 +11,7 @@ from .ai_research import screen_candidate, research_candidate
 from .discord_alerts import notify
 from .storage import (
     get_market_snapshot, get_multivariate_market_snapshot, get_ai_research,
-    save_ai_research, add_proposal, has_proposal_for_ticker,
+    save_ai_research, add_proposal, has_proposal_for_ticker, get_proposals,
 )
 
 logger = logging.getLogger(__name__)
@@ -22,6 +22,7 @@ MAX_RESEARCH_PER_CYCLE = 2
 RESEARCH_COOLDOWN_HOURS = 12
 MAX_TRADE_LOSS = Decimal("5")
 MAX_POSITION_COST = Decimal("15")
+MAX_TOTAL_EXPOSURE = Decimal("50")
 MIN_NET_EV = Decimal("0.25")
 
 
@@ -64,6 +65,13 @@ def _proposal_from_research(market, research):
         return None
     result = evaluate(side, price, D(fair_yes), qty)
     if result["net_ev"] < MIN_NET_EV:
+        return None
+    current_exposure = sum(
+        D(item.get("max_cost") or 0)
+        for item in get_proposals()
+        if item.get("status") in {"PENDING", "APPROVED_FOR_PAPER"}
+    )
+    if current_exposure + result["max_cost"] > MAX_TOTAL_EXPOSURE:
         return None
 
     evidence = research.get("evidence") or []

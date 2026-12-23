@@ -5,7 +5,8 @@ A Streamlit market-research dashboard with a conservative public-data collector 
 ## Safety and scope
 - **No live orders:** this project contains no live order-placement or account-trading methods.
 - **Approval is paper-only:** approving a proposal does not send an order to Kalshi.
-- **No forecasting:** the user supplies an independent YES probability and supporting evidence.
+- **AI research is advisory:** a deterministic screen ranks markets, then an optional evidence search and AI model produce a probability assessment for manual review. AI output is not a verified forecast.
+- **No automatic execution:** AI research never places orders; trade proposals still require human review and paper-only approval.
 - **$250 simulation guardrails:** $5 maximum estimated loss per proposal, $15 absolute position-cost ceiling, and $50 maximum approved paper exposure. For a purchased binary contract, the full purchase cost plus fees can be lost, so the $5 loss cap is the tighter rule.
 - Fee calculations are generic estimates. Verify current Kalshi fees, rules, order-book depth, and prices independently.
 
@@ -32,3 +33,15 @@ streamlit run app.py
 ```
 
 The local database defaults to `data/kalshi_intelligence.db`. Override `DATABASE_PATH` if needed.
+
+
+## Hybrid AI research setup
+The dashboard screens the saved market snapshot using minimum 24-hour volume and maximum YES spread, then lets the user run evidence research on a shortlisted market. Research runs only on demand and stores its assessment and source links in SQLite.
+
+Configure these environment variables in Render to enable research:
+- `TAVILY_API_KEY`: Tavily search API key for source discovery.
+- `AI_API_KEY`: API key for an OpenAI-compatible chat-completions endpoint.
+- `AI_MODEL`: model identifier supported by that endpoint.
+- `AI_BASE_URL`: optional API base URL; defaults to `https://api.openai.com/v1`.
+
+Without these variables, the market scanner and paper queue continue to work; AI research reports a configuration error. Research is not yet calibrated or validated against resolved markets. Treat all probabilities as unverified and review source links and resolution rules manually. No live order-placement functionality is included.

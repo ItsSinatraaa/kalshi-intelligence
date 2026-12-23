@@ -9,6 +9,8 @@ from core.storage import (init, log_scan, add_proposal, decide, get_proposals,
                           get_multivariate_market_snapshot)
 from core.collector import start_collector, request_refresh
 from core.discord_alerts import notify
+from core.ai_research import screen_candidate, research_candidate
+from core.storage import save_ai_research, get_ai_research
 
 STARTING_BANKROLL = 250.00
 MAX_TRADE_LOSS = 5.00       # binary long contract can lose its full purchase cost + fee
@@ -134,6 +136,55 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
 
 st.divider()
+st.subheader("Hybrid AI research")
+st.caption("The deterministic screen ranks markets first. AI research runs only when you click the button; it searches for evidence and returns a cautious assessment. No orders are placed.")
+screened = []
+for market in raw:
+    candidate = screen_candidate(market, min_volume=min_volume, max_spread_cents=max_spread)
+    if candidate:
+        screened.append(candidate)
+screened.sort(key=lambda item: item["screen_score"], reverse=True)
+st.write(f"{len(screened):,} markets passed the initial liquidity and spread screen.")
+if screened:
+    shortlist = screened[:25]
+    chosen_research = st.selectbox(
+        "Research a shortlisted market",
+        shortlist,
+        format_func=lambda x: f'{x["ticker"]} · score {x["screen_score"]:.2f} · {x["title"][:85]}',
+        key="ai_research_market",
+    )
+    if st.button("Run AI research on this market", type="primary"):
+        with st.spinner("Searching evidence and evaluating the market..."):
+            try:
+                research = research_candidate(chosen_research)
+                save_ai_research(research)
+                st.session_state["latest_ai_research"] = research
+            except Exception as exc:
+                st.error(f"AI research could not complete: {exc}")
+    latest_research = st.session_state.get("latest_ai_research")
+    if latest_research:
+        assessment = latest_research.get("assessment", {})
+        st.markdown(f'**Latest result: {assessment.get("decision", "PASS")} · Confidence: {assessment.get("confidence", "LOW")}**')
+        fair_yes = assessment.get("fair_yes")
+        st.write(f'AI estimated YES probability: {fair_yes:.1%}' if fair_yes is not None else "AI probability: unavailable; PASS.")
+        st.write(assessment.get("summary", "No summary returned."))
+        for heading, key in [("Supporting facts", "supporting_facts"), ("Counterarguments", "counterarguments"), ("Uncertainties", "uncertainties"), ("Resolution risks", "resolution_risks")]:
+            values = assessment.get(key) or assessment.get("uncertainties" if key == "uncertainties" else key) or []
+            if values:
+                st.markdown(f"**{heading}**")
+                for value in values:
+                    st.write(f"• {value}")
+        st.markdown("**Evidence sources**")
+        for source in latest_research.get("evidence", []):
+            st.markdown(f'- [{source.get("title") or source.get("url")}]({source.get("url")})')
+else:
+    st.info("No markets currently meet the screening thresholds. Adjust minimum volume or maximum spread in the sidebar if appropriate.")
+history = get_ai_research(10)
+if history:
+    st.markdown("**Recent AI research runs**")
+    st.dataframe(pd.DataFrame([{k: row.get(k) for k in ("researched", "ticker", "decision", "fair_yes", "confidence")} for row in history]), use_container_width=True, hide_index=True)
+
+st.divider()
 st.subheader("Build a trade proposal")
 st.warning("You must supply your own YES probability and supporting evidence. The application does not predict event outcomes. EV is an estimate, not a promise of profit.")
 if not view.empty:
@@ -206,4 +257,4 @@ scans = get_scans()
 if scans:
     st.dataframe(pd.DataFrame(scans), use_container_width=True, hide_index=True)
 with st.expander("Security and limitations"):
-    st.markdown("- No live order placement code is included.\n- Approval means paper-tracking approval only.\n- Public market data needs no API key.\n- Discord webhook secrets belong only in Render environment settings.\n- Market snapshots may be delayed or incomplete.\n- This build does not make independent probability forecasts or guarantee positive returns.")
+    st.markdown("- No live order placement code is included.\n- Approval means paper-tracking approval only.\n- Public market data needs no API key.\n- Discord webhook secrets belong only in Render environment settings.\n- Market snapshots may be delayed or incomplete.\n- AI research is evidence-assisted and can be wrong; probability estimates are unverified until calibrated against resolved outcomes.\n- AI research requires TAVILY_API_KEY, AI_API_KEY, and AI_MODEL in the hosting environment.\n- This build does not guarantee positive returns.")

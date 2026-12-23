@@ -139,7 +139,7 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
 
 st.divider()
 st.subheader("Hybrid AI research")
-st.caption("The deterministic screen ranks markets first. AI research runs only when you click the button; it searches for evidence and returns a cautious assessment. No orders are placed.")
+st.caption("The deterministic screen ranks markets first. When AUTO_RESEARCH_ENABLED=true, a background worker researches up to two new candidates every two hours and can create paper-only proposals for your approval. Manual research remains available. No live orders are placed.")
 screened = []
 for market in raw:
     candidate = screen_candidate(market, min_volume=min_volume, max_spread_cents=max_spread)

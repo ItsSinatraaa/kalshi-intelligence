@@ -36,7 +36,7 @@ The local database defaults to `data/kalshi_intelligence.db`. Override `DATABASE
 
 
 ## Hybrid AI research setup
-The dashboard screens the saved market snapshot using minimum 24-hour volume and maximum YES spread, then lets the user run evidence research on a shortlisted market. Research runs only on demand and stores its assessment and source links in SQLite.
+The dashboard screens the saved market snapshot using minimum 24-hour volume and maximum YES spread. Manual evidence research remains available. Set `AUTO_RESEARCH_ENABLED=true` to start a background paper-only research worker that checks up to two new high-scoring candidates every two hours, skips tickers researched in the prior 12 hours, saves assessments, and may create a proposal in the approval queue. Automatic proposals require a REVIEW result with MEDIUM or HIGH confidence, positive estimated net EV of at least $0.25, and the existing $5 loss / $15 position-cost limits. Duplicate pending or paper-approved proposals for a ticker are suppressed. Discord alerts are sent when configured. The worker requires fresh market snapshots and never submits live orders.
 
 Configure these environment variables in Render to enable research:
 - `TAVILY_API_KEY`: Tavily search API key for source discovery.
@@ -44,4 +44,4 @@ Configure these environment variables in Render to enable research:
 - `AI_MODEL`: model identifier supported by that endpoint.
 - `AI_BASE_URL`: optional API base URL; defaults to `https://api.openai.com/v1`.
 
-Without these variables, the market scanner and paper queue continue to work; AI research reports a configuration error. Research is not yet calibrated or validated against resolved markets. Treat all probabilities as unverified and review source links and resolution rules manually. No live order-placement functionality is included.
+Set `AUTO_RESEARCH_ENABLED=true` only when API credentials and credits are ready; it defaults to off. The scheduled worker is deliberately capped to limit API spend. Research is not calibrated or validated against resolved markets. Treat all probabilities and EV estimates as unverified and review source links and resolution rules manually. No live order-placement functionality is included.

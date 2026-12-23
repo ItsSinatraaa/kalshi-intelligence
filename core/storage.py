@@ -213,3 +213,13 @@ def get_ai_research(limit=30):
             item["details"] = {}
         result.append(item)
     return result
+
+
+def has_proposal_for_ticker(ticker):
+    """Avoid flooding the approval queue with repeat proposals for one market."""
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM proposals WHERE ticker=? AND status IN ('PENDING','APPROVED_FOR_PAPER') LIMIT 1",
+            (str(ticker),)
+        ).fetchone()
+    return row is not None

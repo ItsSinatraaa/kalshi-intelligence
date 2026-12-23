@@ -115,7 +115,21 @@ def _assess(market, evidence):
         },
         timeout=(15, 90),
     )
-    response.raise_for_status()
+    if not response.ok:
+        # Surface the provider's safe error details so authentication/configuration
+        # failures can be diagnosed without exposing the API key.
+        try:
+            error_body = response.json()
+            detail = error_body.get("error", error_body)
+            if isinstance(detail, dict):
+                detail = detail.get("message") or detail.get("code") or str(detail)
+            else:
+                detail = str(detail)
+        except ValueError:
+            detail = response.text[:1000]
+        raise RuntimeError(
+            f"OpenAI API returned HTTP {response.status_code}: {str(detail)[:1000]}"
+        )
     result = json.loads(response.json()["choices"][0]["message"]["content"])
     probability = result.get("fair_yes")
     if probability is not None:

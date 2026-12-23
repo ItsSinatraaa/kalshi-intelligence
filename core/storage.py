@@ -39,6 +39,10 @@ def init():
             c.execute("ALTER TABLE collector_state ADD COLUMN failure_count INTEGER DEFAULT 0")
         c.execute("""CREATE TABLE IF NOT EXISTS series_categories(
             id INTEGER PRIMARY KEY CHECK(id=1), saved TEXT NOT NULL, payload TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS ai_research(
+            id INTEGER PRIMARY KEY, researched TEXT NOT NULL, ticker TEXT NOT NULL,
+            title TEXT, decision TEXT, fair_yes REAL, confidence TEXT,
+            payload TEXT NOT NULL)""")
 
 
 def log_scan(count, env):
@@ -174,3 +178,38 @@ def get_series_categories_snapshot():
         return row["saved"], json.loads(row["payload"])
     except (ValueError, TypeError):
         return None, {}
+
+
+def save_ai_research(record):
+    assessment = record.get("assessment") or {}
+    with db() as conn:
+        cur = conn.execute("""INSERT INTO ai_research(
+            researched,ticker,title,decision,fair_yes,confidence,payload)
+            VALUES(?,?,?,?,?,?,?)""", (
+            record.get("researched_at") or datetime.now(timezone.utc).isoformat(),
+            record.get("ticker", ""), record.get("title", ""),
+            assessment.get("decision", "PASS"), assessment.get("fair_yes"),
+            assessment.get("confidence", "LOW"),
+            json.dumps(record, separators=(",", ":"), ensure_ascii=False)))
+        return cur.lastrowid
+
+
+def get_ai_research(limit=30):
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS ai_research(
+            id INTEGER PRIMARY KEY, researched TEXT NOT NULL, ticker TEXT NOT NULL,
+            title TEXT, decision TEXT, fair_yes REAL, confidence TEXT,
+            payload TEXT NOT NULL)""")
+        rows = conn.execute(
+            "SELECT id,researched,ticker,title,decision,fair_yes,confidence,payload "
+            "FROM ai_research ORDER BY id DESC LIMIT ?", (int(limit),)
+        ).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["details"] = json.loads(item.pop("payload"))
+        except (ValueError, TypeError):
+            item["details"] = {}
+        result.append(item)
+    return result

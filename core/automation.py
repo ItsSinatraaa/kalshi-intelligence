@@ -10,6 +10,7 @@ from .analytics import D, evaluate
 from .opportunity import assess_market_opportunity
 from .ai_research import screen_candidate, research_candidate
 from .discord_alerts import notify
+from .prediction_resolver import resolve_pending_predictions
 from .storage import (
     get_market_snapshot, get_multivariate_market_snapshot, get_ai_research,
     save_ai_research, add_proposal, has_proposal_for_ticker, get_proposals,
@@ -161,6 +162,9 @@ def _worker():
             result = run_research_cycle()
             if result.get("state") not in {"disabled"}:
                 logger.info("Automatic research cycle: %s", result)
+            settlement_result = resolve_pending_predictions(max_markets=25)
+            if settlement_result.get("checked"):
+                logger.info("Prediction settlement check: %s", settlement_result)
         except Exception:
             logger.exception("Automatic research cycle failed")
         time.sleep(INTERVAL_SECONDS)

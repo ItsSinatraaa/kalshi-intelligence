@@ -6,9 +6,9 @@ A Streamlit market-research dashboard with a conservative public-data collector 
 - **No live orders:** this project contains no live order-placement or account-trading methods.
 - **Approval is paper-only:** approving a proposal does not send an order to Kalshi.
 - **AI research is advisory:** a deterministic screen ranks markets, then an optional evidence search and AI model produce a probability assessment for manual review. AI output is not a verified forecast.
-- **No automatic execution:** AI research never places orders; trade proposals still require human review and paper-only approval.
-- **$250 simulation guardrails:** $5 maximum estimated loss per proposal, $15 absolute position-cost ceiling, and $50 maximum approved paper exposure. For a purchased binary contract, the full purchase cost plus fees can be lost, so the $5 loss cap is the tighter rule.
-- Fee calculations are generic estimates. Verify current Kalshi fees, rules, order-book depth, and prices independently.
+- **No automatic execution:** AI research never places orders; every proposal requires your review and paper-only approval.
+- **$50 starter simulation guardrails:** $1 maximum estimated loss per proposal, $3 maximum position cost, and $10 maximum total open paper exposure. For a purchased binary contract, the full purchase cost plus fees can be lost.
+- Standard taker-fee estimates use Kalshi’s published 7% × contracts × price × (1 − price) formula, rounded up to the cent. Market-specific multipliers, fee-free series, maker fees, and actual fills can differ; verify the applicable series fee schedule and order preview.
 
 ## Market-data behavior
 - Each normal scan requests one page of up to 100 open markets from Kalshi's public `GET /markets` endpoint.
@@ -36,7 +36,7 @@ The local database defaults to `data/kalshi_intelligence.db`. Override `DATABASE
 
 
 ## Hybrid AI research setup
-The dashboard screens the saved market snapshot using minimum 24-hour volume and maximum YES spread. Manual evidence research remains available. Set `AUTO_RESEARCH_ENABLED=true` to start a background paper-only research worker that checks up to two new high-scoring candidates every two hours, skips tickers researched in the prior 12 hours, saves assessments, and may create a proposal in the approval queue. Automatic proposals require a REVIEW result with MEDIUM or HIGH confidence, positive estimated net EV of at least $0.25, and the existing $5 loss / $15 position-cost limits. Duplicate pending or paper-approved proposals for a ticker are suppressed. Discord alerts are sent when configured. The worker requires fresh market snapshots and never submits live orders.
+The dashboard screens the saved market snapshot using minimum 24-hour volume and maximum YES spread. Manual evidence research remains available. Set `AUTO_RESEARCH_ENABLED=true` to start a background paper-only research worker that checks up to two new high-scoring candidates every two hours, skips tickers researched in the prior 12 hours, saves assessments, and may create a proposal in the approval queue. Automatic proposals require a REVIEW result with MEDIUM or HIGH confidence, positive estimated net EV of at least $0.25, and the starter $1 loss / $3 position-cost limits. Duplicate pending or paper-approved proposals for a ticker are suppressed. Discord alerts are sent when configured. The worker requires fresh market snapshots and never submits live orders.
 
 Configure these environment variables in Render to enable research:
 - `TAVILY_API_KEY`: Tavily search API key for source discovery.
@@ -45,3 +45,11 @@ Configure these environment variables in Render to enable research:
 - `AI_BASE_URL`: optional API base URL; defaults to `https://api.openai.com/v1`.
 
 Set `AUTO_RESEARCH_ENABLED=true` only when API credentials and credits are ready; it defaults to off. The scheduled worker is deliberately capped to limit API spend. Research is not calibrated or validated against resolved markets. Treat all probabilities and EV estimates as unverified and review source links and resolution rules manually. No live order-placement functionality is included.
+
+
+## Opportunity evaluation and validation
+- Automated candidate selection compares YES and NO displayed asks against the AI fair-YES estimate and calculates estimated net expected value after the standard taker fee.
+- Positive opportunities are ranked by estimated net expected value relative to estimated capital at risk, with a confidence adjustment. This is a screening heuristic, not a calibrated probability model.
+- The ranking helper has unit tests for fee rounding, fee multipliers, confidence gating, and no-trade cases. Run them with `python -m unittest discover -s tests`.
+- Historical backtesting is not yet available: the current database does not contain a complete time series of historical order books or independently verified outcome labels. Do not interpret paper proposals as evidence of a profitable strategy.
+- The worker remains disabled unless `AUTO_RESEARCH_ENABLED=true`. All proposals remain paper-only; there is no live order endpoint or automatic execution path.

@@ -75,7 +75,7 @@ def _proposal_from_research(market, research):
         return None
 
     evidence = research.get("evidence") or []
-    sources = "\\n".join(f'- {item.get("title") or item.get("url")}: {item.get("url")}' for item in evidence[:4])
+    sources = "\n".join(f'- {item.get("title") or item.get("url")}: {item.get("url")}' for item in evidence[:4])
     rationale = (
         "AUTOMATIC RESEARCH PROPOSAL — PAPER/APPROVAL QUEUE ONLY. "
         f'AI confidence: {assessment.get("confidence")}. '
@@ -83,7 +83,7 @@ def _proposal_from_research(market, research):
         f'{assessment.get("summary", "")} '
         f'Counterarguments: {"; ".join(assessment.get("counterarguments") or [])}. '
         f'Resolution risks: {"; ".join(assessment.get("resolution_risks") or [])}. '
-        f'Sources:\\n{sources}'
+        f'Sources:\n{sources}'
     )
     proposal = {
         "ticker": ticker,
@@ -146,9 +146,9 @@ def run_research_cycle():
                 proposals += 1
                 try:
                     notify(
-                        f'Kalshi proposal #{pid} needs your approval\\n'
-                        f'{proposal["ticker"]} · {proposal["side"]} @ ${proposal["entry"]:.3f}\\n'
-                        f'{proposal["qty"]} contracts · estimated net EV ${proposal["net"]:+.2f}\\n'
+                        f'Kalshi proposal #{pid} needs your approval\n'
+                        f'{proposal["ticker"]} · {proposal["side"]} @ ${proposal["entry"]:.3f}\n'
+                        f'{proposal["qty"]} contracts · estimated net EV ${proposal["net"]:+.2f}\n'
                         f'Max estimated cost ${proposal["max_cost"]:.2f}. No order was placed.'
                     )
                 except Exception as exc:

@@ -223,3 +223,24 @@ def has_proposal_for_ticker(ticker):
             (str(ticker),)
         ).fetchone()
     return row is not None
+
+
+def reserve_daily_research_slot(limit=4):
+    """Atomically reserve one research attempt for the current UTC day."""
+    day = datetime.now(timezone.utc).date().isoformat()
+    limit = max(1, int(limit))
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS daily_research_usage(
+            day TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0)""")
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT attempts FROM daily_research_usage WHERE day=?", (day,)
+        ).fetchone()
+        attempts = int(row["attempts"]) if row else 0
+        if attempts >= limit:
+            return {"allowed": False, "attempts": attempts, "limit": limit, "day": day}
+        conn.execute(
+            """INSERT INTO daily_research_usage(day,attempts) VALUES(?,1)
+               ON CONFLICT(day) DO UPDATE SET attempts=attempts+1""", (day,)
+        )
+        return {"allowed": True, "attempts": attempts + 1, "limit": limit, "day": day}

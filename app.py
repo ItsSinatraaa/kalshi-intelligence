@@ -14,6 +14,7 @@ from core.ai_research import screen_candidate, research_candidate
 from core.storage import save_ai_research, get_ai_research
 
 STARTING_BANKROLL = 50.00
+MONTHLY_TRADING_CONTRIBUTION = 25.00
 MAX_TRADE_LOSS = 1.00        # conservative 2% of the initial $50 paper bankroll
 MAX_POSITION_COST = 3.00    # per-proposal hard cap including estimated fees
 MAX_TOTAL_EXPOSURE = 10.00  # 20% of the initial $50 paper bankroll
@@ -116,13 +117,14 @@ m2.metric("Filtered markets", f"{len(view):,}")
 m3.metric("Categories", f"{df.category.nunique():,}")
 m4.metric("Pending approvals", pending)
 
-st.subheader("$50 starter paper-account guardrails")
+st.subheader("Trading contribution and paper-account guardrails")
 g1, g2, g3, g4 = st.columns(4)
-g1.metric("Starting paper balance", "$250.00")
-g2.metric("Max loss per proposal", "$5.00")
-g3.metric("Max total approved exposure", "$50.00")
-g4.metric("Approved paper exposure", f"${approved_exposure:.2f}")
-st.caption("For a purchased binary contract, the full purchase cost plus fees can be lost. The $1 maximum-loss rule and $10 aggregate exposure cap are conservative starter settings for a $50 simulated bankroll. This is a simulation setting, not a deposit or connected account balance.")
+g1.metric("Planned monthly contribution", f"${MONTHLY_TRADING_CONTRIBUTION:.2f}")
+g2.metric("Starting paper balance", f"${STARTING_BANKROLL:.2f}")
+g3.metric("Max loss per proposal", f"${MAX_TRADE_LOSS:.2f}")
+g4.metric("Max total open exposure", f"${MAX_TOTAL_EXPOSURE:.2f}")
+st.metric("Current pending + approved paper exposure", f"${reserved_exposure:.2f}")
+st.caption("The $25 monthly contribution is a funding target only; this dashboard does not transfer money or automatically add deposits to a Kalshi account or paper balance. The $50 starting balance is a separate simulation setting. For a purchased binary contract, the full purchase cost plus fees can be lost. Paper approvals do not place live orders.")
 
 st.subheader("All-category market scanner")
 st.caption("This snapshot contains up to 1,000 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from a separately cached series catalog (refreshed about once per day). Snapshot prices are not a live order book.")
@@ -206,7 +208,7 @@ if not view.empty:
         max_qty_by_risk = int(Decimal(str(MAX_TRADE_LOSS)) / unit["max_cost"]) if unit["max_cost"] > 0 else 0
         max_qty_by_position = int(Decimal(str(MAX_POSITION_COST)) / unit["max_cost"]) if unit["max_cost"] > 0 else 0
         permitted_qty = max(0, min(max_qty_by_risk, max_qty_by_position))
-        st.write(f"Maximum quantity under the $5 loss cap: **{permitted_qty} contract(s)** at this displayed ask.")
+        st.write(f"Maximum quantity under the $1 loss cap: **{permitted_qty} contract(s)** at this displayed ask.")
         if permitted_qty:
             permitted = evaluate(side, Decimal(str(ask)), Decimal(str(fair)), permitted_qty)
             a, b, c, d = st.columns(4)
@@ -216,10 +218,10 @@ if not view.empty:
             d.metric("Max cost at permitted size", f"${float(permitted['max_cost']):.2f}")
             st.caption("Fee is a generic estimate. Actual Kalshi fees depend on current fee schedules and market rules. Spread, liquidity, and execution price can change realized results.")
             if int(qty) > permitted_qty:
-                st.warning(f"Requested size exceeds the $5 maximum-loss rule. Reduce to {permitted_qty} contract(s) or fewer.")
+                st.warning(f"Requested size exceeds the $1 maximum-loss rule. Reduce to {permitted_qty} contract(s) or fewer.")
             if st.button("Save proposal for approval", type="primary", disabled=(int(qty) > permitted_qty or not rationale.strip())):
                 if reserved_exposure + float(requested["max_cost"]) > MAX_TOTAL_EXPOSURE:
-                    st.error(f"This would exceed the $50 approved paper-exposure limit. Current pending/approved exposure: ${reserved_exposure:.2f}.")
+                    st.error(f"This would exceed the $10 total paper-exposure limit. Current pending/approved exposure: ${reserved_exposure:.2f}.")
                 else:
                     pid = add_proposal({"ticker": chosen["ticker"], "title": chosen["title"], "side": side,
                         "entry": ask, "fair_yes": fair, "qty": int(qty), "gross": float(requested["gross_ev"]),
@@ -231,7 +233,7 @@ if not view.empty:
                         st.warning(f"Saved, but Discord notification failed: {exc}")
                     st.success(f"Proposal #{pid} saved. No order was placed.")
         else:
-            st.warning("Even one contract exceeds the $5 maximum-loss limit at this displayed ask and estimated fee. This proposal is blocked by the account guardrail.")
+            st.warning("Even one contract exceeds the $1 maximum-loss limit at this displayed ask and estimated fee. This proposal is blocked by the account guardrail.")
 
 st.divider()
 st.subheader("Approval queue")

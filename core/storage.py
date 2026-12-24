@@ -43,6 +43,11 @@ def init():
             id INTEGER PRIMARY KEY, researched TEXT NOT NULL, ticker TEXT NOT NULL,
             title TEXT, decision TEXT, fair_yes REAL, confidence TEXT,
             payload TEXT NOT NULL)""")
+        c.execute("""CREATE TABLE IF NOT EXISTS predictions(
+            id INTEGER PRIMARY KEY, research_id INTEGER NOT NULL UNIQUE,
+            predicted_at TEXT NOT NULL, ticker TEXT NOT NULL, title TEXT,
+            predicted_yes REAL NOT NULL, confidence TEXT,
+            outcome TEXT, resolved_at TEXT, brier_score REAL)""")
 
 
 def log_scan(count, env):
@@ -191,7 +196,22 @@ def save_ai_research(record):
             assessment.get("decision", "PASS"), assessment.get("fair_yes"),
             assessment.get("confidence", "LOW"),
             json.dumps(record, separators=(",", ":"), ensure_ascii=False)))
-        return cur.lastrowid
+        research_id = cur.lastrowid
+        decision = str(assessment.get("decision") or "PASS").upper()
+        probability = assessment.get("fair_yes")
+        try:
+            probability = float(probability)
+        except (TypeError, ValueError):
+            probability = None
+        if decision == "REVIEW" and probability is not None and 0 <= probability <= 1:
+            conn.execute("""INSERT OR IGNORE INTO predictions(
+                research_id,predicted_at,ticker,title,predicted_yes,confidence)
+                VALUES(?,?,?,?,?,?)""", (
+                research_id, record.get("researched_at") or datetime.now(timezone.utc).isoformat(),
+                str(record.get("ticker") or ""), record.get("title") or "",
+                probability, str(assessment.get("confidence") or "LOW").upper(),
+            ))
+        return research_id
 
 
 def get_ai_research(limit=30):
@@ -213,6 +233,75 @@ def get_ai_research(limit=30):
             item["details"] = {}
         result.append(item)
     return result
+
+
+
+def get_prediction_performance(limit=200):
+    """Return saved forecasts and aggregate Brier-score performance."""
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS predictions(
+            id INTEGER PRIMARY KEY, research_id INTEGER NOT NULL UNIQUE,
+            predicted_at TEXT NOT NULL, ticker TEXT NOT NULL, title TEXT,
+            predicted_yes REAL NOT NULL, confidence TEXT,
+            outcome TEXT, resolved_at TEXT, brier_score REAL)""")
+        rows = [dict(row) for row in conn.execute(
+            "SELECT * FROM predictions ORDER BY id DESC LIMIT ?",
+            (max(1, int(limit)),)
+        ).fetchall()]
+        totals = conn.execute("""SELECT COUNT(*) AS total,
+            SUM(CASE WHEN outcome IS NOT NULL THEN 1 ELSE 0 END) AS resolved,
+            AVG(brier_score) AS mean_brier FROM predictions""").fetchone()
+        groups = [dict(row) for row in conn.execute("""SELECT confidence,
+            COUNT(*) AS resolved_count, AVG(brier_score) AS mean_brier
+            FROM predictions WHERE outcome IN ('YES','NO')
+            GROUP BY confidence ORDER BY confidence""").fetchall()]
+        outstanding = conn.execute(
+            "SELECT COUNT(*) FROM predictions WHERE outcome IS NULL"
+        ).fetchone()[0]
+    resolved_rows = [row for row in rows if row.get("outcome") in {"YES", "NO"}]
+    correct = sum(
+        (row["predicted_yes"] >= 0.5 and row["outcome"] == "YES")
+        or (row["predicted_yes"] < 0.5 and row["outcome"] == "NO")
+        for row in resolved_rows
+    )
+    return {"forecasts": rows, "total": int(totals["total"] or 0),
+            "resolved": int(totals["resolved"] or 0),
+            "outstanding": int(outstanding or 0), "mean_brier": totals["mean_brier"],
+            "directional_accuracy": correct / len(resolved_rows) if resolved_rows else None,
+            "confidence_groups": groups}
+
+
+def get_unresolved_predictions(limit=25):
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS predictions(
+            id INTEGER PRIMARY KEY, research_id INTEGER NOT NULL UNIQUE,
+            predicted_at TEXT NOT NULL, ticker TEXT NOT NULL, title TEXT,
+            predicted_yes REAL NOT NULL, confidence TEXT,
+            outcome TEXT, resolved_at TEXT, brier_score REAL)""")
+        return [dict(row) for row in conn.execute(
+            "SELECT id,ticker FROM predictions WHERE outcome IS NULL ORDER BY id ASC LIMIT ?",
+            (max(1, int(limit)),)
+        ).fetchall()]
+
+
+def resolve_prediction(prediction_id, outcome):
+    """Record only an official binary settlement outcome."""
+    outcome = str(outcome or "").strip().upper()
+    if outcome not in {"YES", "NO"}:
+        raise ValueError("Only YES or NO settlement outcomes can be scored")
+    with db() as conn:
+        row = conn.execute(
+            "SELECT predicted_yes FROM predictions WHERE id=? AND outcome IS NULL",
+            (int(prediction_id),)
+        ).fetchone()
+        if not row:
+            return False
+        actual = 1.0 if outcome == "YES" else 0.0
+        score = (float(row["predicted_yes"]) - actual) ** 2
+        conn.execute("""UPDATE predictions SET outcome=?,resolved_at=?,brier_score=?
+            WHERE id=? AND outcome IS NULL""",
+            (outcome, datetime.now(timezone.utc).isoformat(), score, int(prediction_id)))
+        return True
 
 
 def has_proposal_for_ticker(ticker):

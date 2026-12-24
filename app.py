@@ -246,7 +246,7 @@ for p in proposals:
             left, right = st.columns(2)
             if left.button("Approve for PAPER tracking", key=f'a{p["id"]}'):
                 if approved_exposure + float(p["max_cost"]) > MAX_TOTAL_EXPOSURE:
-                    st.error("Approving this would exceed the $50 paper exposure limit.")
+                    st.error("Approving this would exceed the $10 paper exposure limit.")
                 else:
                     decide(p["id"], "APPROVED_FOR_PAPER")
                     st.rerun()

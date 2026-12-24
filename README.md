@@ -7,7 +7,8 @@ A Streamlit market-research dashboard with a conservative public-data collector 
 - **Approval is paper-only:** approving a proposal does not send an order to Kalshi.
 - **AI research is advisory:** a deterministic screen ranks markets, then an optional evidence search and AI model produce a probability assessment for manual review. AI output is not a verified forecast.
 - **No automatic execution:** AI research never places orders; every proposal requires your review and paper-only approval.
-- **$50 starter simulation guardrails:** $1 maximum estimated loss per proposal, $3 maximum position cost, and $10 maximum total open paper exposure. For a purchased binary contract, the full purchase cost plus fees can be lost.
+- **Funding plan:** $25 per month in intended trading contributions ($300 per year), separate from operating costs. This is a planning target only; the app does not transfer funds or automatically update a live Kalshi balance.
+- **$50 starter simulation guardrails:** $1 maximum estimated loss per proposal, $3 maximum position cost, and $10 maximum total open paper exposure. The $50 paper starting balance is separate from the monthly contribution plan. For a purchased binary contract, the full purchase cost plus fees can be lost.
 - Standard taker-fee estimates use Kalshi’s published 7% × contracts × price × (1 − price) formula, rounded up to the cent. Market-specific multipliers, fee-free series, maker fees, and actual fills can differ; verify the applicable series fee schedule and order preview.
 
 ## Market-data behavior

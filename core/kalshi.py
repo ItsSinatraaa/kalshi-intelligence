@@ -6,6 +6,7 @@ to crowd every other category out of the first market-list page.
 """
 import logging
 import requests
+from urllib.parse import quote
 from .config import BASE_URL
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,15 @@ class KalshiClient:
                 if value and str(value).strip():
                     return str(value).strip()
         return None
+
+    def get_market(self, ticker):
+        """Fetch one market's official lifecycle status and settlement result."""
+        safe_ticker = quote(str(ticker), safe="")
+        payload = self._get(f"markets/{safe_ticker}").json()
+        market = payload.get("market")
+        if not isinstance(market, dict):
+            raise ValueError(f"Kalshi returned no market object for {ticker}")
+        return market
 
     def get_series_categories(self):
         """Fetch the series catalog once; /series is a catalog response, not a cursor page."""

@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import requests
 
 from .analytics import D
+from .storage import reserve_daily_research_slot
 
 
 def screen_candidate(market, min_volume=100, max_spread_cents=12):
@@ -149,6 +150,13 @@ def _assess(market, evidence):
 
 def research_candidate(market):
     """Research one screened market; returns source links and an auditable assessment."""
+    daily_limit = int(os.getenv("MAX_RESEARCH_PER_DAY", "4"))
+    quota = reserve_daily_research_slot(daily_limit)
+    if not quota["allowed"]:
+        raise RuntimeError(
+            f"Daily AI research limit reached ({quota['attempts']}/{quota['limit']} UTC). "
+            "No additional research request was sent."
+        )
     screened = screen_candidate(market, min_volume=0, max_spread_cents=100)
     if not screened:
         raise ValueError("Market is missing a valid ticker, title, or two-sided price")

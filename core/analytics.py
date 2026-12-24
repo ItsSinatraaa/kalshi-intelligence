@@ -4,18 +4,19 @@ def D(x):
     try: return Decimal(str(x))
     except Exception: return Decimal("0")
 
-def fee_estimate(price, quantity, rate=Decimal("0.07")):
-    raw = rate * D(quantity) * D(price) * (Decimal(1) - D(price))
+def fee_estimate(price, quantity, rate=Decimal("0.07"), multiplier=Decimal("1")):
+    """Estimate standard taker fees; market-specific schedules may differ."""
+    raw = D(multiplier) * rate * D(quantity) * D(price) * (Decimal(1) - D(price))
     return raw.quantize(Decimal("0.01"), rounding=ROUND_CEILING)
 
-def evaluate(side, entry, fair_yes, quantity):
+def evaluate(side, entry, fair_yes, quantity, fee_multiplier=Decimal("1")):
     side, p, fair, q = side.upper(), D(entry), D(fair_yes), D(quantity)
     if side not in {"YES", "NO"}: raise ValueError("Side must be YES or NO")
     if not (0 < p < 1 and 0 <= fair <= 1 and q > 0):
         raise ValueError("Invalid price, probability, or quantity")
     side_fair = fair if side == "YES" else Decimal(1) - fair
     gross = q * (side_fair - p)
-    fees = fee_estimate(p, q)
+    fees = fee_estimate(p, q, multiplier=fee_multiplier)
     return {"gross_ev": gross, "fee": fees, "net_ev": gross-fees,
             "max_cost": q*p+fees, "edge": side_fair-p}
 

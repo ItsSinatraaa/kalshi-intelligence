@@ -29,7 +29,7 @@ def assess_market_opportunity(market, assessment):
         return None
 
     multiplier = D(market.get("fee_multiplier", 1))
-    if multiplier <= 0:
+    if multiplier < 0:
         multiplier = D("1")
 
     choices = []

@@ -11,7 +11,7 @@ from core.collector import start_collector, request_refresh
 from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
-from core.storage import save_ai_research, get_ai_research
+from core.storage import save_ai_research, get_ai_research, get_ai_usage_summary
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -188,6 +188,40 @@ history = get_ai_research(10)
 if history:
     st.markdown("**Recent AI research runs**")
     st.dataframe(pd.DataFrame([{k: row.get(k) for k in ("researched", "ticker", "decision", "fair_yes", "confidence")} for row in history]), use_container_width=True, hide_index=True)
+
+st.markdown("**OpenAI API usage and estimated cost**")
+usage = get_ai_usage_summary()
+day_usage = usage["day"]
+month_usage = usage["month"]
+
+def _money(value):
+    return "Not available" if value is None else f"${float(value):.6f}"
+
+u1, u2, u3, u4 = st.columns(4)
+u1.metric("Today · estimated cost", _money(day_usage.get("estimated_cost_usd")))
+u2.metric("Today · requests", f'{day_usage.get("requests", 0):,}')
+u3.metric("This month · estimated cost", _money(month_usage.get("estimated_cost_usd")))
+u4.metric("This month · requests", f'{month_usage.get("requests", 0):,}')
+st.caption(
+    f'Usage totals use UTC dates ({usage["utc_day"]} · {usage["utc_month"]}). '
+    "Token counts come from the model API response. Cost is estimated from standard token rates; "
+    "it is not a live balance or a billing statement."
+)
+if day_usage.get("unpriced") or month_usage.get("unpriced"):
+    st.warning(
+        f'{day_usage.get("unpriced", 0)} request(s) today and '
+        f'{month_usage.get("unpriced", 0)} this month have no matching price configured. '
+        "Set AI_INPUT_PRICE_PER_MILLION and AI_OUTPUT_PRICE_PER_MILLION in Render for other models."
+    )
+recent_usage = usage.get("recent") or []
+if recent_usage:
+    usage_df = pd.DataFrame(recent_usage)
+    usage_df["estimated_cost_usd"] = usage_df["estimated_cost_usd"].map(
+        lambda value: None if pd.isna(value) else round(float(value), 6)
+    )
+    st.dataframe(usage_df, use_container_width=True, hide_index=True)
+else:
+    st.info("No token-usage records yet. They will appear after the next successful AI model response.")
 
 st.divider()
 st.subheader("Build a trade proposal")

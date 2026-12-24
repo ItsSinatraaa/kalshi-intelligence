@@ -108,6 +108,7 @@ if selected_category != "All categories":
 proposals = get_proposals()
 pending = sum(p["status"] == "PENDING" for p in proposals)
 approved_exposure = sum(float(p.get("max_cost") or 0) for p in proposals if p["status"] == "APPROVED_FOR_PAPER")
+reserved_exposure = sum(float(p.get("max_cost") or 0) for p in proposals if p["status"] in {"PENDING", "APPROVED_FOR_PAPER"})
 
 m1, m2, m3, m4 = st.columns(4)
 m1.metric("Open markets in snapshot", f"{len(df):,}")
@@ -217,8 +218,8 @@ if not view.empty:
             if int(qty) > permitted_qty:
                 st.warning(f"Requested size exceeds the $5 maximum-loss rule. Reduce to {permitted_qty} contract(s) or fewer.")
             if st.button("Save proposal for approval", type="primary", disabled=(int(qty) > permitted_qty or not rationale.strip())):
-                if approved_exposure + float(requested["max_cost"]) > MAX_TOTAL_EXPOSURE:
-                    st.error(f"This would exceed the $50 approved paper-exposure limit. Current approved exposure: ${approved_exposure:.2f}.")
+                if reserved_exposure + float(requested["max_cost"]) > MAX_TOTAL_EXPOSURE:
+                    st.error(f"This would exceed the $50 approved paper-exposure limit. Current pending/approved exposure: ${reserved_exposure:.2f}.")
                 else:
                     pid = add_proposal({"ticker": chosen["ticker"], "title": chosen["title"], "side": side,
                         "entry": ask, "fair_yes": fair, "qty": int(qty), "gross": float(requested["gross_ev"]),

@@ -11,7 +11,9 @@ from core.collector import start_collector, request_refresh
 from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
-from core.storage import save_ai_research, get_ai_research, get_ai_usage_summary
+from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summary,
+                          get_prediction_performance)
+from core.prediction_resolver import resolve_pending_predictions
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -188,6 +190,47 @@ history = get_ai_research(10)
 if history:
     st.markdown("**Recent AI research runs**")
     st.dataframe(pd.DataFrame([{k: row.get(k) for k in ("researched", "ticker", "decision", "fair_yes", "confidence")} for row in history]), use_container_width=True, hide_index=True)
+
+st.divider()
+st.subheader("Prediction Performance")
+st.caption("Only AI research runs marked REVIEW with a valid YES probability are recorded. Scores are calculated only after Kalshi reports a finalized YES or NO result. Closed, void, and unresolved markets are excluded.")
+if st.button("Refresh settled outcomes"):
+    with st.spinner("Checking saved forecasts against Kalshi settlement results..."):
+        try:
+            settlement_update = resolve_pending_predictions(max_markets=100)
+            st.success(
+                f"Checked {settlement_update['checked']} markets · "
+                f"newly resolved {settlement_update['resolved']} · "
+                f"not yet binary-settled {settlement_update['not_settled_or_nonbinary']} · "
+                f"errors {settlement_update['errors']}."
+            )
+        except Exception as exc:
+            st.error(f"Settlement refresh failed: {exc}")
+performance = get_prediction_performance()
+p1, p2, p3, p4 = st.columns(4)
+p1.metric("Recorded forecasts", f"{performance['total']:,}")
+p2.metric("Officially resolved", f"{performance['resolved']:,}")
+p3.metric("Awaiting settlement", f"{performance['outstanding']:,}")
+p4.metric("Mean Brier score", f"{performance['mean_brier']:.3f}" if performance["mean_brier"] is not None else "Not available")
+accuracy = performance.get("directional_accuracy")
+st.metric("Directional accuracy (50% threshold)",
+          f"{accuracy:.1%}" if accuracy is not None else "Not available")
+st.caption("Brier score measures probability error; lower is better (0 is perfect). Directional accuracy classifies forecasts at 50%. Early results may be statistically weak until more markets settle.")
+if performance["confidence_groups"]:
+    st.markdown("**Resolved performance by AI confidence**")
+    st.dataframe(pd.DataFrame(performance["confidence_groups"]), use_container_width=True, hide_index=True)
+forecast_rows = performance["forecasts"]
+if forecast_rows:
+    forecast_df = pd.DataFrame(forecast_rows)
+    forecast_df["predicted_yes"] = forecast_df["predicted_yes"].map(lambda value: f"{value:.1%}")
+    forecast_df["brier_score"] = forecast_df["brier_score"].map(
+        lambda value: None if pd.isna(value) else round(float(value), 4)
+    )
+    st.dataframe(forecast_df[["predicted_at", "ticker", "title", "predicted_yes",
+                              "confidence", "outcome", "resolved_at", "brier_score"]],
+                 use_container_width=True, hide_index=True)
+else:
+    st.info("No eligible AI forecasts have been recorded yet. New REVIEW assessments will appear here automatically.")
 
 st.markdown("**OpenAI API usage and estimated cost**")
 usage = get_ai_usage_summary()

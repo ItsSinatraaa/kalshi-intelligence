@@ -104,7 +104,9 @@ def run_research_cycle():
     if not _market_age_ok(saved_at) and not _market_age_ok(mve_saved_at):
         return {"state": "stale_market_data", "researched": 0, "proposals": 0}
 
-    markets = list(regular or []) + list(exotics or [])
+    # Never research a stale feed merely because the other feed is fresh.
+    markets = (list(regular or []) if _market_age_ok(saved_at) else [])
+    markets += (list(exotics or []) if _market_age_ok(mve_saved_at) else [])
     unique = {}
     for market in markets:
         ticker = market.get("ticker")

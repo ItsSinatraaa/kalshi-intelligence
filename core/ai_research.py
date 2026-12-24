@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import requests
 
 from .analytics import D
-from .storage import reserve_daily_research_slot
+from .storage import reserve_daily_research_slot, record_ai_usage
 
 
 def screen_candidate(market, min_volume=100, max_spread_cents=12):
@@ -73,6 +73,30 @@ def _get_evidence(query, limit=6):
     return evidence
 
 
+
+def _estimate_usage_cost(model, usage):
+    """Estimate standard API token cost; unknown model prices remain unpriced."""
+    model_key = str(model or "").strip().lower()
+    if model_key == "gpt-4.1-mini":
+        input_rate, cached_rate, output_rate = 0.40, 0.10, 1.60
+        source = "OpenAI standard pricing for gpt-4.1-mini"
+    else:
+        try:
+            input_rate = float(os.environ["AI_INPUT_PRICE_PER_MILLION"])
+            cached_rate = float(os.getenv("AI_CACHED_INPUT_PRICE_PER_MILLION", str(input_rate)))
+            output_rate = float(os.environ["AI_OUTPUT_PRICE_PER_MILLION"])
+            source = "Render-configured AI token pricing"
+        except (KeyError, TypeError, ValueError):
+            return None, "No configured price for this model"
+    prompt = int(usage.get("prompt_tokens") or 0)
+    completion = int(usage.get("completion_tokens") or 0)
+    details = usage.get("prompt_tokens_details") or {}
+    cached = min(prompt, int(details.get("cached_tokens") or 0))
+    uncached = max(0, prompt - cached)
+    cost = (uncached * input_rate + cached * cached_rate + completion * output_rate) / 1_000_000
+    return round(cost, 10), source
+
+
 def _assess(market, evidence):
     api_key = os.getenv("AI_API_KEY", "").strip()
     model = os.getenv("AI_MODEL", "").strip()
@@ -131,7 +155,22 @@ def _assess(market, evidence):
         raise RuntimeError(
             f"OpenAI API returned HTTP {response.status_code}: {str(detail)[:1000]}"
         )
-    result = json.loads(response.json()["choices"][0]["message"]["content"])
+    payload = response.json()
+    usage = payload.get("usage") or {}
+    estimated_cost, pricing_source = _estimate_usage_cost(model, usage)
+    prompt_tokens = usage.get("prompt_tokens")
+    completion_tokens = usage.get("completion_tokens")
+    record_ai_usage({
+        "model": payload.get("model") or model,
+        "input_tokens": prompt_tokens,
+        "cached_input_tokens": (usage.get("prompt_tokens_details") or {}).get("cached_tokens", 0),
+        "output_tokens": completion_tokens,
+        "total_tokens": usage.get("total_tokens"),
+        "estimated_cost_usd": estimated_cost,
+        "request_id": payload.get("id") or response.headers.get("x-request-id"),
+        "pricing_source": pricing_source,
+    })
+    result = json.loads(payload["choices"][0]["message"]["content"])
     probability = result.get("fair_yes")
     if probability is not None:
         probability = float(probability)

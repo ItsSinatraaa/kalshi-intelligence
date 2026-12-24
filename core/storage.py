@@ -244,3 +244,60 @@ def reserve_daily_research_slot(limit=4):
                ON CONFLICT(day) DO UPDATE SET attempts=attempts+1""", (day,)
         )
         return {"allowed": True, "attempts": attempts + 1, "limit": limit, "day": day}
+
+
+def record_ai_usage(record):
+    """Persist provider-reported token usage and estimated model cost."""
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS ai_usage(
+            id INTEGER PRIMARY KEY, recorded TEXT NOT NULL, model TEXT NOT NULL,
+            input_tokens INTEGER, cached_input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER, total_tokens INTEGER, estimated_cost_usd REAL,
+            request_id TEXT, pricing_source TEXT)""")
+        cur = conn.execute("""INSERT INTO ai_usage(
+            recorded,model,input_tokens,cached_input_tokens,output_tokens,total_tokens,
+            estimated_cost_usd,request_id,pricing_source)
+            VALUES(?,?,?,?,?,?,?,?,?)""", (
+            record.get("recorded") or datetime.now(timezone.utc).isoformat(),
+            str(record.get("model") or "unknown"),
+            record.get("input_tokens"), record.get("cached_input_tokens", 0),
+            record.get("output_tokens"), record.get("total_tokens"),
+            record.get("estimated_cost_usd"), record.get("request_id"),
+            record.get("pricing_source")))
+        return cur.lastrowid
+
+
+def get_ai_usage_summary():
+    """Return UTC daily/monthly totals and recent individual model requests."""
+    now = datetime.now(timezone.utc)
+    day = now.date().isoformat()
+    month = now.strftime("%Y-%m")
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS ai_usage(
+            id INTEGER PRIMARY KEY, recorded TEXT NOT NULL, model TEXT NOT NULL,
+            input_tokens INTEGER, cached_input_tokens INTEGER DEFAULT 0,
+            output_tokens INTEGER, total_tokens INTEGER, estimated_cost_usd REAL,
+            request_id TEXT, pricing_source TEXT)""")
+        rows = conn.execute("""SELECT
+            COUNT(*) AS requests,
+            COALESCE(SUM(input_tokens),0) AS input_tokens,
+            COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
+            COALESCE(SUM(output_tokens),0) AS output_tokens,
+            COALESCE(SUM(total_tokens),0) AS total_tokens,
+            SUM(estimated_cost_usd) AS estimated_cost_usd,
+            SUM(CASE WHEN estimated_cost_usd IS NULL THEN 1 ELSE 0 END) AS unpriced
+            FROM ai_usage WHERE substr(recorded,1,10)=?""", (day,)).fetchone()
+        month_row = conn.execute("""SELECT
+            COUNT(*) AS requests,
+            COALESCE(SUM(input_tokens),0) AS input_tokens,
+            COALESCE(SUM(cached_input_tokens),0) AS cached_input_tokens,
+            COALESCE(SUM(output_tokens),0) AS output_tokens,
+            COALESCE(SUM(total_tokens),0) AS total_tokens,
+            SUM(estimated_cost_usd) AS estimated_cost_usd,
+            SUM(CASE WHEN estimated_cost_usd IS NULL THEN 1 ELSE 0 END) AS unpriced
+            FROM ai_usage WHERE substr(recorded,1,7)=?""", (month,)).fetchone()
+        recent = conn.execute("""SELECT recorded,model,input_tokens,cached_input_tokens,
+            output_tokens,total_tokens,estimated_cost_usd,pricing_source
+            FROM ai_usage ORDER BY id DESC LIMIT 30""").fetchall()
+    return {"day": dict(rows), "month": dict(month_row),
+            "recent": [dict(row) for row in recent], "utc_day": day, "utc_month": month}

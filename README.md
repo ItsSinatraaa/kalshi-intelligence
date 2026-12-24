@@ -44,6 +44,9 @@ Configure these environment variables in Render to enable research:
 - `AI_API_KEY`: API key for an OpenAI-compatible chat-completions endpoint.
 - `AI_MODEL`: model identifier supported by that endpoint.
 - `AI_BASE_URL`: optional API base URL; defaults to `https://api.openai.com/v1`.
+- Usage tracking stores provider-reported input/output tokens and per-request estimates in the persistent SQLite database. The dashboard shows UTC daily and monthly totals plus recent requests.
+- For `gpt-4.1-mini`, estimates use standard rates of $0.40 per 1M uncached input tokens, $0.10 per 1M cached input tokens, and $1.60 per 1M output tokens. These rates can change; estimates are not a billing statement.
+- For other models, set `AI_INPUT_PRICE_PER_MILLION` and `AI_OUTPUT_PRICE_PER_MILLION` in Render; optionally set `AI_CACHED_INPUT_PRICE_PER_MILLION`. Unconfigured models are recorded as unpriced rather than assigned an incorrect rate.
 
 Set `AUTO_RESEARCH_ENABLED=true` only when API credentials and credits are ready; it defaults to off. The scheduled worker is deliberately capped to limit API spend. Research is not calibrated or validated against resolved markets. Treat all probabilities and EV estimates as unverified and review source links and resolution rules manually. No live order-placement functionality is included.
 

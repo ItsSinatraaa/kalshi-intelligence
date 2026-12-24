@@ -13,10 +13,10 @@ from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
 from core.storage import save_ai_research, get_ai_research
 
-STARTING_BANKROLL = 250.00
-MAX_TRADE_LOSS = 5.00       # binary long contract can lose its full purchase cost + fee
-MAX_POSITION_COST = 15.00   # absolute hard cap; tighter $5 loss limit governs buys
-MAX_TOTAL_EXPOSURE = 50.00
+STARTING_BANKROLL = 50.00
+MAX_TRADE_LOSS = 1.00        # conservative 2% of the initial $50 paper bankroll
+MAX_POSITION_COST = 3.00    # per-proposal hard cap including estimated fees
+MAX_TOTAL_EXPOSURE = 10.00  # 20% of the initial $50 paper bankroll
 
 st.set_page_config(page_title="Kalshi Intelligence", page_icon="📈", layout="wide")
 init()
@@ -115,13 +115,13 @@ m2.metric("Filtered markets", f"{len(view):,}")
 m3.metric("Categories", f"{df.category.nunique():,}")
 m4.metric("Pending approvals", pending)
 
-st.subheader("$250 paper-account guardrails")
+st.subheader("$50 starter paper-account guardrails")
 g1, g2, g3, g4 = st.columns(4)
 g1.metric("Starting paper balance", "$250.00")
 g2.metric("Max loss per proposal", "$5.00")
 g3.metric("Max total approved exposure", "$50.00")
 g4.metric("Approved paper exposure", f"${approved_exposure:.2f}")
-st.caption("For a purchased binary contract, the full purchase cost plus fees can be lost. Therefore the $5 maximum-loss rule is stricter than the $15 absolute position-cost ceiling. The $250 is a simulation setting, not a deposit or connected account balance.")
+st.caption("For a purchased binary contract, the full purchase cost plus fees can be lost. The $1 maximum-loss rule and $10 aggregate exposure cap are conservative starter settings for a $50 simulated bankroll. This is a simulation setting, not a deposit or connected account balance.")
 
 st.subheader("All-category market scanner")
 st.caption("This snapshot contains up to 1,000 open markets per collection cycle, not necessarily the entire Kalshi catalog. Category labels are joined from a separately cached series catalog (refreshed about once per day). Snapshot prices are not a live order book.")
@@ -188,7 +188,7 @@ if history:
 
 st.divider()
 st.subheader("Build a trade proposal")
-st.warning("You must supply your own YES probability and supporting evidence. The application does not predict event outcomes. EV is an estimate, not a promise of profit.")
+st.warning("Manual proposals require your own probability estimate and evidence. AI-generated proposals are research estimates, not verified forecasts. EV is an estimate, not a promise of profit.")
 if not view.empty:
     options = view.to_dict("records")
     chosen = st.selectbox("Market", options, format_func=lambda x: f'{x["ticker"]} — {x["title"][:90]}')

@@ -7,6 +7,7 @@ from datetime import datetime, timezone, timedelta
 from decimal import Decimal
 
 from .analytics import D, evaluate
+from .opportunity import assess_market_opportunity
 from .ai_research import screen_candidate, research_candidate
 from .discord_alerts import notify
 from .storage import (
@@ -46,24 +47,18 @@ def _proposal_from_research(market, research):
     if has_proposal_for_ticker(ticker):
         return None
 
-    choices = []
-    for side, key in (("YES", "yes_ask_dollars"), ("NO", "no_ask_dollars")):
-        price = D(market.get(key))
-        if not (0 < price < 1):
-            continue
-        unit = evaluate(side, price, D(fair_yes), 1)
-        if unit["net_ev"] > 0:
-            choices.append((unit["net_ev"], side, price, unit))
-    if not choices:
+    opportunity = assess_market_opportunity(market, assessment)
+    if not opportunity:
         return None
-
-    _, side, price, unit = max(choices, key=lambda item: item[0])
+    side = opportunity["side"]
+    price = opportunity["price"]
+    unit = opportunity["unit"]
     qty_by_loss = int(MAX_TRADE_LOSS / unit["max_cost"]) if unit["max_cost"] > 0 else 0
     qty_by_position = int(MAX_POSITION_COST / unit["max_cost"]) if unit["max_cost"] > 0 else 0
     qty = max(0, min(5, qty_by_loss, qty_by_position))
     if qty < 1:
         return None
-    result = evaluate(side, price, D(fair_yes), qty)
+    result = evaluate(side, price, D(fair_yes), qty, fee_multiplier=opportunity["fee_multiplier"])
     if result["net_ev"] < MIN_NET_EV:
         return None
     current_exposure = sum(

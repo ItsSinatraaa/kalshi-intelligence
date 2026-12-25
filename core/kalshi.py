@@ -78,6 +78,15 @@ class KalshiClient:
             raise ValueError(f"Kalshi returned no market object for {ticker}")
         return market
 
+    def get_event(self, event_ticker):
+        """Fetch event metadata for a selected market so its matchup is identifiable."""
+        safe_ticker = quote(str(event_ticker), safe="")
+        payload = self._get(f"events/{safe_ticker}").json()
+        event = payload.get("event")
+        if not isinstance(event, dict):
+            raise ValueError(f"Kalshi returned no event object for {event_ticker}")
+        return event
+
     def get_series_categories(self):
         """Fetch the series catalog once; /series is a catalog response, not a cursor page."""
         payload = self._get("series", timeout=(8, 25)).json()

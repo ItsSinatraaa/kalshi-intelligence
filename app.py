@@ -147,8 +147,8 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
 
 st.divider()
-st.subheader("Live stock scanner · S&P 500 + Nasdaq 100")
-st.caption("Read-only market data from Alpaca's IEX feed. Prices update approximately every 60 seconds during service operation; IEX is a single exchange feed, not consolidated SIP coverage. This scanner does not place stock trades.")
+st.subheader("Stock universe scanner · SPY + QQQ holdings")
+st.caption("Stock universe uses State Street SPY and Invesco QQQ daily holdings as proxies for the S&P 500 and Nasdaq-100; these are ETF holdings, not guaranteed exact index constituent lists. Holdings refresh every 24 hours. Prices come from Alpaca IEX snapshots about every 60 seconds during service operation; IEX is one exchange, not consolidated SIP coverage. Read-only; no stock orders are placed.")
 stock_rows = get_stock_snapshot()
 if stock_rows:
     stocks_df = pd.DataFrame(stock_rows)
@@ -186,7 +186,7 @@ if stock_rows:
         st.dataframe(stocks_df[["symbol","indices","price","change_pct","volume","volume_ratio","high","low","timestamp","feed"]],
                      use_container_width=True, hide_index=True)
 else:
-    st.info("Stock scanner is waiting for its first successful scan. Add ALPACA_API_KEY and ALPACA_API_SECRET to Render to enable it.")
+    st.info("No successful stock snapshot yet. Check Render application logs for the latest stock-scan error. Alpaca API credentials must be configured in Render.")
 
 st.divider()
 st.subheader("Hybrid AI research")

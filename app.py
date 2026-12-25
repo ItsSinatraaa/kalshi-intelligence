@@ -147,17 +147,23 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
 
 st.divider()
-st.subheader("Stock universe scanner · SPY + QQQ holdings")
-st.caption("Stock universe uses State Street SPY and Invesco QQQ daily holdings as proxies for the S&P 500 and Nasdaq-100; these are ETF holdings, not guaranteed exact index constituent lists. Holdings refresh every 24 hours. Prices come from Alpaca IEX snapshots about every 60 seconds during service operation; IEX is one exchange, not consolidated SIP coverage. Read-only; no stock orders are placed.")
+st.subheader("Stock universe scanner · SPY + Nasdaq 100")
+st.caption("Universe combines State Street SPY daily holdings (an S&P 500 proxy) with Nasdaq 100 constituents from Nasdaq's public list endpoint. Each source refreshes independently, so a Nasdaq outage does not block SPY scanning. Prices come from Alpaca IEX snapshots about every 60 seconds; IEX is one exchange, not consolidated SIP coverage. Read-only; no stock orders are placed.")
 stock_rows = get_stock_snapshot()
 if stock_rows:
     stocks_df = pd.DataFrame(stock_rows)
     scanned_values = stocks_df["scanned_at"].dropna()
     latest_stock_scan = scanned_values.max() if not scanned_values.empty else "unknown"
-    s1, s2, s3 = st.columns(3)
+    index_membership = stocks_df["indices"].fillna("")
+    spy_count = int(index_membership.str.contains("SPY holdings", regex=False).sum())
+    nasdaq_count = int(index_membership.str.contains("Nasdaq 100 constituents", regex=False).sum())
+    s1, s2, s3, s4 = st.columns(4)
     s1.metric("Stocks scanned", f"{len(stocks_df):,}")
-    s2.metric("Advancers", f"{int((stocks_df['change_pct'] > 0).sum()):,}")
-    s3.metric("Decliners", f"{int((stocks_df['change_pct'] < 0).sum()):,}")
+    s2.metric("SPY proxy stocks", f"{spy_count:,}")
+    s3.metric("Nasdaq 100 stocks", f"{nasdaq_count:,}")
+    s4.metric("Advancers / decliners", f"{int((stocks_df['change_pct'] > 0).sum()):,} / {int((stocks_df['change_pct'] < 0).sum()):,}")
+    if nasdaq_count == 0:
+        st.warning("Nasdaq 100 data is currently unavailable. The scanner is operating with SPY holdings only.")
     st.caption(f"Last successful stock scan: {latest_stock_scan} · Feed: IEX")
     movers = stocks_df.dropna(subset=["change_pct"]).sort_values("change_pct", ascending=False)
     gainers, losers = st.columns(2)

@@ -34,21 +34,18 @@ class StockScannerTests(unittest.TestCase):
         self.assertIn("S000", actual)
         self.assertIn("S499", actual)
 
-    def test_qqq_reader_uses_common_stock_rows_from_invesco_json(self):
-        holdings = [
-            {"ticker": f"Q{i:03d}", "securityTypeName": "Common Stock"}
+    def test_qqq_reader_uses_nasdaq_constituent_json(self):
+        rows = [
+            {"symbol": f"Q{i:03d}", "companyName": f"Company {i}"}
             for i in range(100)
         ]
-        holdings.extend([
-            {"ticker": "USD", "securityTypeName": "Cash"},
-            {"ticker": "SWAP1", "securityTypeName": "Total Return Swap"},
-        ])
-        response = self._response(payload={"holdings": holdings})
-        with patch.object(stock_scanner.requests, "get", return_value=response):
+        response = self._response(payload={"data": {"data": {"rows": rows}}})
+        with patch.object(stock_scanner.requests, "get", return_value=response) as get:
             actual = stock_scanner._download_qqq_tickers()
         self.assertEqual(len(actual), 100)
-        self.assertNotIn("USD", actual)
-        self.assertNotIn("SWAP1", actual)
+        self.assertIn("Q000", actual)
+        self.assertIn("Q099", actual)
+        self.assertIn("api.nasdaq.com/api/quote/list-type/nasdaq100", get.call_args.args[0])
 
     def test_universe_merges_holdings_memberships_and_caches(self):
         spy = [f"S{i:03d}" for i in range(500)]

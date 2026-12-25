@@ -1,7 +1,8 @@
-"""Read-only S&P 500 and Nasdaq-100 scanner using Alpaca market data."""
+"""Read-only stock scanner using SPY/QQQ holdings as index proxies and Alpaca prices."""
 import logging
-from io import StringIO
+from io import BytesIO, StringIO
 import os
+import re
 import threading
 import time
 from datetime import datetime, timezone
@@ -21,6 +22,17 @@ SCAN_INTERVAL_SECONDS = 60
 UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
 ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
 
+SPY_HOLDINGS_URL = (
+    "https://www.ssga.com/us/en/intermediary/library-content/products/"
+    "fund-data/etfs/us/holdings-daily-us-en-spy.xlsx"
+)
+QQQ_HOLDINGS_URL = (
+    "https://www.invesco.com/us/en/financial-products/etfs/"
+    "invesco-qqq-trust-series-1.html"
+)
+TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9.\\-]{0,9}$")
+NON_EQUITY_TICKERS = {"USD", "CASH", "OTHER", "N/A", "NA", "--", "-"}
+
 
 def _headers():
     key = os.getenv("ALPACA_API_KEY", "").strip()
@@ -30,66 +42,113 @@ def _headers():
     return {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
 
 
-def _symbols_from_wikipedia(url, preferred_column):
-    response = requests.get(url, timeout=20, headers={"User-Agent": "KalshiIntelligence/1.0"})
+def _normalize_ticker(value):
+    if value is None or pd.isna(value):
+        return None
+    ticker = str(value).strip().upper()
+    if ticker in NON_EQUITY_TICKERS or not TICKER_PATTERN.fullmatch(ticker):
+        return None
+    return ticker
+
+
+def _download_spy_tickers():
+    """Read the ticker column from State Street's official daily SPY XLSX."""
+    response = requests.get(
+        SPY_HOLDINGS_URL, timeout=30,
+        headers={"User-Agent": "KalshiIntelligence/1.0"},
+    )
+    response.raise_for_status()
+    workbook = pd.read_excel(BytesIO(response.content), header=None, engine="openpyxl")
+    header_row = None
+    ticker_col = None
+    for row_idx in range(min(len(workbook), 30)):
+        for col_idx, value in enumerate(workbook.iloc[row_idx].tolist()):
+            label = str(value).strip().casefold()
+            if label in {"ticker", "symbol"}:
+                header_row, ticker_col = row_idx, col_idx
+                break
+        if ticker_col is not None:
+            break
+    if ticker_col is None:
+        raise RuntimeError("SPY holdings workbook did not contain a Ticker or Symbol column.")
+    tickers = []
+    for value in workbook.iloc[header_row + 1:, ticker_col].tolist():
+        ticker = _normalize_ticker(value)
+        if ticker:
+            tickers.append(ticker)
+    tickers = sorted(set(tickers))
+    if len(tickers) < 450:
+        raise RuntimeError(f"SPY holdings download returned only {len(tickers)} valid stock tickers.")
+    return tickers
+
+
+def _download_qqq_tickers():
+    """Read common-stock tickers from Invesco's official QQQ holdings page."""
+    response = requests.get(
+        QQQ_HOLDINGS_URL, timeout=30,
+        headers={"User-Agent": "Mozilla/5.0 (compatible; KalshiIntelligence/1.0)"},
+    )
     response.raise_for_status()
     tables = pd.read_html(StringIO(response.text))
-    preferred = preferred_column.casefold()
-    aliases = {"symbol", "ticker", "nasdaq symbol", "stock symbol"}
-    candidates = []
     for table in tables:
-        for column_index, column in enumerate(table.columns):
-            header = " ".join(str(part) for part in column) if isinstance(column, tuple) else str(column)
-            normalized = " ".join(header.casefold().replace("_", " ").split())
-            # Positional access avoids ambiguous or duplicate Wikipedia labels.
-            series = table.iloc[:, column_index]
-            # Convert individual cells; Wikipedia tables can contain mixed scalar/object columns.
-            cell_values = series.tolist() if hasattr(series, "tolist") else [series]
-            raw_values = [
-                str(value).strip().replace(".", "-")
-                for value in cell_values if value is not None
-            ]
-            # A constituent ticker is a short, plain symbol. Score columns by
-            # how many values match that shape; this survives Wikipedia header
-            # changes and multi-row headers.
-            symbols = [
-                value for value in raw_values
-                if value and value.casefold() not in {"nan", "none"}
-                and value.replace("-", "").replace(".", "").isalnum()
-                and len(value) <= 12
-                and any(ch.isalpha() for ch in value)
-            ]
-            header_match = preferred in normalized or any(alias in normalized for alias in aliases)
-            score = len(symbols) if header_match else len(symbols) - 1000
-            if len(symbols) >= 90:
-                candidates.append((score, symbols, header))
-    if candidates:
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        return candidates[0][1]
-    raise RuntimeError(
-        f"Could not identify constituent symbols from {url}; "
-        f"table headers: {[list(map(str, t.columns)) for t in tables[:12]]}"
-    )
+        headers = [
+            " ".join(str(part) for part in col) if isinstance(col, tuple) else str(col)
+            for col in table.columns
+        ]
+        normalized = [" ".join(h.casefold().replace("_", " ").split()) for h in headers]
+        ticker_cols = [i for i, h in enumerate(normalized) if h.strip() in {"ticker", "symbol"}]
+        if not ticker_cols:
+            continue
+        ticker_col = ticker_cols[0]
+        class_cols = [
+            i for i, h in enumerate(normalized)
+            if "class of shares" in h or "security type" in h
+        ]
+        class_col = class_cols[0] if class_cols else None
+        tickers = []
+        for row in table.itertuples(index=False, name=None):
+            if ticker_col >= len(row):
+                continue
+            if class_col is not None:
+                security_type = str(row[class_col]).strip().casefold()
+                if security_type and security_type not in {"common stock", "common shares", "nan", "none"}:
+                    continue
+            ticker = _normalize_ticker(row[ticker_col])
+            if ticker:
+                tickers.append(ticker)
+        tickers = sorted(set(tickers))
+        if len(tickers) >= 90:
+            return tickers
+    raise RuntimeError("Invesco QQQ holdings page did not yield at least 90 common-stock tickers.")
 
-def get_stock_universe():
-    """Fetch and cache current index constituents for up to 24 hours."""
+
+def get_stock_universe(force_refresh=False):
+    """Merge official SPY and QQQ holdings; cache validated lists for 24 hours."""
     global _universe_cache, _universe_cached_at
-    now = time.monotonic()
     with _universe_cache_lock:
-        if _universe_cache is not None and now - _universe_cached_at < UNIVERSE_REFRESH_SECONDS:
-            return _universe_cache.copy()
-        sp500_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
-    nasdaq_url = "https://en.wikipedia.org/wiki/Nasdaq-100"
-    sp500 = _symbols_from_wikipedia(sp500_url, "Symbol")
-    nasdaq = _symbols_from_wikipedia(nasdaq_url, "Ticker")
-    memberships = {}
-    for symbol in sp500:
-        memberships.setdefault(symbol, set()).add("S&P 500")
-    for symbol in nasdaq:
-        memberships.setdefault(symbol, set()).add("Nasdaq 100")
-    _universe_cache = {symbol: sorted(groups) for symbol, groups in memberships.items()}
-    _universe_cached_at = time.monotonic()
-    return _universe_cache.copy()
+        now = time.monotonic()
+        if (
+            not force_refresh
+            and _universe_cache is not None
+            and now - _universe_cached_at < UNIVERSE_REFRESH_SECONDS
+        ):
+            return {symbol: groups[:] for symbol, groups in _universe_cache.items()}
+
+        # Publish a new cache only after both sources pass validation. A failed
+        # refresh must not replace a previously good universe with partial data.
+        spy = _download_spy_tickers()
+        qqq = _download_qqq_tickers()
+        memberships = {}
+        for symbol in spy:
+            memberships.setdefault(symbol, set()).add("SPY holdings (S&P 500 proxy)")
+        for symbol in qqq:
+            memberships.setdefault(symbol, set()).add("QQQ holdings (Nasdaq-100 proxy)")
+        refreshed = {symbol: sorted(groups) for symbol, groups in memberships.items()}
+        if len(refreshed) < 500:
+            raise RuntimeError(f"Combined SPY/QQQ holdings returned only {len(refreshed)} unique tickers.")
+        _universe_cache = refreshed
+        _universe_cached_at = time.monotonic()
+        return {symbol: groups[:] for symbol, groups in _universe_cache.items()}
 
 
 def scan_once():
@@ -133,8 +192,16 @@ def scan_once():
                 "scanned_at": datetime.now(timezone.utc).isoformat(),
                 "feed": "IEX",
             })
+    if not rows:
+        raise RuntimeError("Alpaca returned no stock snapshots for the SPY/QQQ holdings universe.")
     save_stock_snapshot(rows)
-    return {"symbols": len(universe), "received": len(rows), "scanned_at": datetime.now(timezone.utc).isoformat()}
+    return {
+        "symbols": len(universe),
+        "received": len(rows),
+        "spy_source": "State Street SPY daily holdings",
+        "qqq_source": "Invesco QQQ holdings",
+        "scanned_at": datetime.now(timezone.utc).isoformat(),
+    }
 
 
 def _worker():

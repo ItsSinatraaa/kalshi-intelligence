@@ -1,0 +1,119 @@
+"""Read-only S&P 500 and Nasdaq-100 scanner using Alpaca market data."""
+import logging
+import os
+import threading
+import time
+from datetime import datetime, timezone
+
+import pandas as pd
+import requests
+
+from .storage import save_stock_snapshot, get_stock_snapshot
+
+logger = logging.getLogger(__name__)
+_lock = threading.Lock()
+_started = False
+SCAN_INTERVAL_SECONDS = 60
+UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
+ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
+
+
+def _headers():
+    key = os.getenv("ALPACA_API_KEY", "").strip()
+    secret = os.getenv("ALPACA_API_SECRET", "").strip()
+    if not key or not secret:
+        raise RuntimeError("Add ALPACA_API_KEY and ALPACA_API_SECRET in Render to enable stock scanning.")
+    return {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
+
+
+def _symbols_from_wikipedia(url, preferred_column):
+    response = requests.get(url, timeout=20, headers={"User-Agent": "KalshiIntelligence/1.0"})
+    response.raise_for_status()
+    tables = pd.read_html(response.text)
+    for table in tables:
+        for column in table.columns:
+            if str(column).strip().casefold() == preferred_column.casefold():
+                values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False)
+                symbols = [x for x in values.tolist() if x and x != "nan"]
+                if len(symbols) >= 90:
+                    return symbols
+    raise RuntimeError(f"Could not identify constituent symbols from {url}")
+
+
+def get_stock_universe():
+    """Fetch current index constituents; return deduplicated symbols and membership."""
+    sp500_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+    nasdaq_url = "https://en.wikipedia.org/wiki/Nasdaq-100"
+    sp500 = _symbols_from_wikipedia(sp500_url, "Symbol")
+    nasdaq = _symbols_from_wikipedia(nasdaq_url, "Ticker")
+    memberships = {}
+    for symbol in sp500:
+        memberships.setdefault(symbol, set()).add("S&P 500")
+    for symbol in nasdaq:
+        memberships.setdefault(symbol, set()).add("Nasdaq 100")
+    return {symbol: sorted(groups) for symbol, groups in memberships.items()}
+
+
+def scan_once():
+    """Fetch a batched read-only IEX snapshot and persist normalized rows."""
+    headers = _headers()
+    universe = get_stock_universe()
+    symbols = list(universe)
+    rows = []
+    for offset in range(0, len(symbols), 200):
+        batch = symbols[offset:offset + 200]
+        response = requests.get(
+            f"{ALPACA_DATA_URL}/stocks/snapshots",
+            headers=headers,
+            params={"symbols": ",".join(batch), "feed": "iex"},
+            timeout=25,
+        )
+        response.raise_for_status()
+        snapshots = response.json()
+        for symbol, snap in snapshots.items():
+            latest = snap.get("latestTrade") or {}
+            daily = snap.get("dailyBar") or {}
+            previous = snap.get("prevDailyBar") or {}
+            price = latest.get("p") or daily.get("c")
+            previous_close = previous.get("c")
+            if price is None:
+                continue
+            change_pct = ((float(price) / float(previous_close)) - 1) * 100 if previous_close else None
+            volume = int(daily.get("v") or 0)
+            previous_volume = int(previous.get("v") or 0)
+            volume_ratio = volume / previous_volume if previous_volume else None
+            rows.append({
+                "symbol": symbol,
+                "indices": ", ".join(universe.get(symbol, [])),
+                "price": float(price),
+                "change_pct": change_pct,
+                "volume": volume,
+                "volume_ratio": volume_ratio,
+                "high": daily.get("h"),
+                "low": daily.get("l"),
+                "timestamp": latest.get("t") or daily.get("t"),
+                "scanned_at": datetime.now(timezone.utc).isoformat(),
+                "feed": "IEX",
+            })
+    save_stock_snapshot(rows)
+    return {"symbols": len(universe), "received": len(rows), "scanned_at": datetime.now(timezone.utc).isoformat()}
+
+
+def _worker():
+    while True:
+        try:
+            result = scan_once()
+            logger.info("Stock scan complete: %s", result)
+        except Exception as exc:
+            logger.warning("Stock scan unavailable: %s", exc)
+        time.sleep(SCAN_INTERVAL_SECONDS)
+
+
+def start_stock_scanner():
+    global _started
+    with _lock:
+        if _started:
+            return
+        thread = threading.Thread(target=_worker, name="stock-market-scanner", daemon=True)
+        thread.start()
+        _started = True

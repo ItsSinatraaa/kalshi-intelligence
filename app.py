@@ -12,8 +12,9 @@ from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
 from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summary,
-                          get_prediction_performance)
+                          get_prediction_performance, get_daily_research_usage)
 from core.prediction_resolver import resolve_pending_predictions
+from core.kalshi import KalshiClient
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -145,6 +146,19 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
 st.divider()
 st.subheader("Hybrid AI research")
 st.caption("The deterministic screen ranks markets first. When AUTO_RESEARCH_ENABLED=true, a background worker researches up to two new candidates every two hours and can create paper-only proposals for your approval. Manual research remains available. No live orders are placed.")
+research_limit = int(__import__("os").getenv("MAX_RESEARCH_PER_DAY", "4"))
+research_usage = get_daily_research_usage(research_limit)
+q1, q2, q3, q4 = st.columns(4)
+q1.metric("Daily research attempts", f'{research_usage["attempts"]}/{research_usage["limit"]}')
+q2.metric("Manual attempts", research_usage["manual"])
+q3.metric("Automatic attempts", research_usage["automatic"])
+q4.metric("Attempts remaining", research_usage["remaining"])
+st.caption(f'Research quota resets at 00:00 UTC ({research_usage["day"]}). Manual and automatic research share this daily limit.')
+if research_usage["recent"]:
+    st.markdown("**Today's research attempts**")
+    attempt_df = pd.DataFrame(research_usage["recent"])
+    attempt_df["source"] = attempt_df["source"].str.title()
+    st.dataframe(attempt_df, use_container_width=True, hide_index=True)
 screened = []
 for market in raw:
     candidate = screen_candidate(market, min_volume=min_volume, max_spread_cents=max_spread)
@@ -163,7 +177,7 @@ if screened:
     if st.button("Run AI research on this market", type="primary"):
         with st.spinner("Searching evidence and evaluating the market..."):
             try:
-                research = research_candidate(chosen_research)
+                research = research_candidate(chosen_research, source="manual")
                 save_ai_research(research)
                 st.session_state["latest_ai_research"] = research
             except Exception as exc:

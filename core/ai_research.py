@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import requests
 
 from .analytics import D
-from .storage import reserve_daily_research_slot, record_ai_usage
+from .storage import reserve_daily_research_slot, record_ai_usage, mark_daily_research_attempt
 
 
 def screen_candidate(market, min_volume=100, max_spread_cents=12):
@@ -199,18 +199,29 @@ def research_candidate(market, source="manual"):
             f"Daily AI research limit reached ({quota['attempts']}/{quota['limit']} UTC). "
             "No additional research request was sent."
         )
-    screened = screen_candidate(market, min_volume=0, max_spread_cents=100)
-    if not screened:
-        raise ValueError("Market is missing a valid ticker, title, or two-sided price")
-    query = f'{screened["title"]} official outcome latest information'
-    evidence = _get_evidence(query)
-    assessment = _assess(screened, evidence)
-    return {
-        "ticker": screened["ticker"],
-        "title": screened["title"],
-        "screen": screened,
-        "assessment": assessment,
-        "evidence": evidence,
-        "model": os.getenv("AI_MODEL", ""),
-        "researched_at": datetime.now(timezone.utc).isoformat(),
-    }
+    attempt_id = quota.get("attempt_id")
+    try:
+        screened = screen_candidate(market, min_volume=0, max_spread_cents=100)
+        if not screened:
+            raise ValueError("Market is missing a valid ticker, title, or two-sided price")
+        query = f'{screened["title"]} official outcome latest information'
+        evidence = _get_evidence(query)
+        assessment = _assess(screened, evidence)
+        result = {
+            "ticker": screened["ticker"],
+            "title": screened["title"],
+            "screen": screened,
+            "assessment": assessment,
+            "evidence": evidence,
+            "model": os.getenv("AI_MODEL", ""),
+            "researched_at": datetime.now(timezone.utc).isoformat(),
+        }
+        if attempt_id is not None:
+            mark_daily_research_attempt(attempt_id, "COMPLETED")
+        return result
+    except Exception as exc:
+        if attempt_id is not None:
+            mark_daily_research_attempt(
+                attempt_id, "FAILED", f"{type(exc).__name__}: {exc}"
+            )
+        raise

@@ -80,7 +80,7 @@ if raw:
 else:
     st.warning(collector.get("message", "Waiting for the first market snapshot."))
     st.info("The collector makes one small market-list request per scan. Series categories are cached separately and refreshed at most once per day, so a category lookup failure cannot discard a successful market snapshot.")
-    st.stop()
+    raw = []
 
 # Report the separate Exotics feed explicitly. Its markets are merged above when
 # present, and an empty cache remains visible as a feed-health issue, not a UI mystery.
@@ -102,8 +102,11 @@ else:
 
 df = pd.DataFrame([market_row(m) for m in raw])
 if df.empty:
-    st.warning("No open markets were present in the saved snapshot.")
-    st.stop()
+    st.warning("No open markets were present in the saved snapshot. The stock research section can still run.")
+    df = pd.DataFrame(columns=[
+        "ticker", "title", "category", "yes_bid", "yes_ask", "no_bid", "no_ask",
+        "spread_cents", "volume_24h", "open_interest", "close_time", "rules",
+    ])
 view = df[(df.volume_24h >= min_volume) & (df.spread_cents.isna() | (df.spread_cents <= max_spread))]
 # Build the selector from the complete snapshot, not the volume/spread-filtered view.
 # Otherwise a category whose markets currently fail those filters disappears from the menu.

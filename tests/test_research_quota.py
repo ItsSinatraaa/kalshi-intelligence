@@ -30,6 +30,32 @@ class DailyResearchQuotaTests(unittest.TestCase):
         self.assertFalse(blocked["allowed"])
         self.assertEqual(blocked["limit"], 1)
 
+    def test_attempt_source_and_completion_status_are_tracked(self):
+        manual = storage.reserve_daily_research_slot(4, source="manual", ticker="MANUAL1", title="Manual market")
+        automatic = storage.reserve_daily_research_slot(4, source="automatic", ticker="AUTO1", title="Automatic market")
+        self.assertTrue(manual["allowed"])
+        self.assertTrue(automatic["allowed"])
+        self.assertEqual(manual["remaining"], 3)
+        self.assertEqual(automatic["remaining"], 2)
+
+        storage.mark_daily_research_attempt(manual["attempt_id"], "COMPLETED")
+        storage.mark_daily_research_attempt(automatic["attempt_id"], "FAILED", "Search provider timed out")
+
+        usage = storage.get_daily_research_usage(4)
+        self.assertEqual(usage["attempts"], 2)
+        self.assertEqual(usage["manual"], 1)
+        self.assertEqual(usage["automatic"], 1)
+        records = {row["ticker"]: row for row in usage["recent"]}
+        self.assertEqual(records["MANUAL1"]["status"], "COMPLETED")
+        self.assertEqual(records["AUTO1"]["status"], "FAILED")
+        self.assertEqual(records["AUTO1"]["error"], "Search provider timed out")
+        self.assertIsNotNone(records["MANUAL1"]["finished_at"])
+
+    def test_invalid_attempt_status_is_rejected(self):
+        attempt = storage.reserve_daily_research_slot(1)
+        with self.assertRaises(ValueError):
+            storage.mark_daily_research_attempt(attempt["attempt_id"], "PENDING")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 """Read-only stock scanner using SPY/QQQ holdings as index proxies and Alpaca prices."""
 import logging
-from io import BytesIO
+import csv
+from io import BytesIO, StringIO
 import os
 import re
 import threading
@@ -30,9 +31,9 @@ SPY_HOLDINGS_URL = (
     "https://www.ssga.com/library-content/products/fund-data/etfs/us/"
     "holdings-daily-us-en-spy.xlsx"
 )
-QQQ_HOLDINGS_URL = (
-    "https://www.invesco.com/us/en/financial-products/etfs/"
-    "invesco-qqq-trust-series-1.html"
+IQQ_HOLDINGS_URL = (
+    "https://www.ishares.com/us/products/351653/"
+    "ishares-nasdaq-100-etf/latest-holdings.csv"
 )
 TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9.-]{0,9}$")
 NON_EQUITY_TICKERS = {"USD", "CASH", "OTHER", "N/A", "NA", "--", "-"}
@@ -86,43 +87,53 @@ def _download_spy_tickers():
     return tickers
 
 
-def _download_qqq_tickers():
-    """Read Nasdaq-100 symbols from Nasdaq's public list-type JSON endpoint."""
-    url = "https://api.nasdaq.com/api/quote/list-type/nasdaq100"
+def _download_iqq_tickers():
+    """Read Nasdaq-100-tracking iShares IQQ common-stock holdings from BlackRock CSV."""
     response = requests.get(
-        url,
+        IQQ_HOLDINGS_URL,
         timeout=30,
         headers={
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/131.0.0.0 Safari/537.36"
-            ),
-            "Accept": "application/json, text/plain, */*",
-            "Accept-Language": "en-US,en;q=0.9",
-            "Origin": "https://www.nasdaq.com",
-            "Referer": "https://www.nasdaq.com/",
+            "User-Agent": "Mozilla/5.0 (compatible; KalshiIntelligence/1.0)",
+            "Accept": "text/csv,text/plain,*/*",
+            "Referer": "https://www.ishares.com/",
         },
     )
     response.raise_for_status()
-    payload = response.json()
-    rows = (
-        payload.get("data", {}).get("data", {}).get("rows", [])
-        if isinstance(payload, dict) else []
+    parsed_rows = list(csv.reader(StringIO(response.text)))
+    header_index = next(
+        (
+            i for i, row in enumerate(parsed_rows[:30])
+            if any(cell.strip().casefold() == "ticker" for cell in row)
+        ),
+        None,
     )
-    if not isinstance(rows, list):
-        raise RuntimeError("Nasdaq constituent endpoint returned an unexpected JSON structure.")
-    tickers = sorted({
-        ticker
-        for row in rows
-        if isinstance(row, dict)
-        for ticker in [_normalize_ticker(row.get("symbol"))]
-        if ticker
-    })
-    if len(tickers) < 90:
-        raise RuntimeError(f"Nasdaq constituent endpoint returned only {len(tickers)} valid symbols.")
-    return tickers
+    if header_index is None:
+        raise RuntimeError("iShares IQQ holdings CSV did not contain a Ticker header.")
 
+    headers = [cell.strip().casefold() for cell in parsed_rows[header_index]]
+    ticker_index = headers.index("ticker")
+    type_index = headers.index("type") if "type" in headers else None
+    asset_index = headers.index("asset class") if "asset class" in headers else None
+    tickers = []
+    for row in parsed_rows[header_index + 1:]:
+        if ticker_index >= len(row):
+            continue
+        if type_index is not None and type_index < len(row):
+            security_type = row[type_index].strip().casefold()
+            if security_type and security_type != "equity":
+                continue
+        if asset_index is not None and asset_index < len(row):
+            asset_class = row[asset_index].strip().casefold()
+            if asset_class and asset_class != "equity":
+                continue
+        ticker = _normalize_ticker(row[ticker_index])
+        if ticker:
+            tickers.append(ticker)
+
+    tickers = sorted(set(tickers))
+    if len(tickers) < 90:
+        raise RuntimeError(f"iShares IQQ holdings CSV returned only {len(tickers)} equity tickers.")
+    return tickers
 
 def get_stock_universe(force_refresh=False):
     """Refresh SPY and Nasdaq sources independently; use whichever is available."""
@@ -145,7 +156,7 @@ def get_stock_universe(force_refresh=False):
 
         if force_refresh or now >= _nasdaq_next_refresh:
             try:
-                _nasdaq_symbols_cache = _download_qqq_tickers()
+                _nasdaq_symbols_cache = _download_iqq_tickers()
                 _nasdaq_next_refresh = now + NASDAQ_REFRESH_SECONDS
             except Exception as exc:
                 nasdaq_error = str(exc)
@@ -156,7 +167,7 @@ def get_stock_universe(force_refresh=False):
         for symbol in _spy_symbols_cache or []:
             memberships.setdefault(symbol, set()).add("SPY holdings (S&P 500 proxy)")
         for symbol in _nasdaq_symbols_cache or []:
-            memberships.setdefault(symbol, set()).add("Nasdaq 100 constituents")
+            memberships.setdefault(symbol, set()).add("IQQ holdings (Nasdaq-100 proxy)")
 
         if not memberships:
             errors = "; ".join(
@@ -215,7 +226,7 @@ def scan_once():
         raise RuntimeError("Alpaca returned no stock snapshots for the SPY/QQQ holdings universe.")
     save_stock_snapshot(rows)
     spy_count = sum("SPY holdings (S&P 500 proxy)" in groups for groups in universe.values())
-    nasdaq_count = sum("Nasdaq 100 constituents" in groups for groups in universe.values())
+    nasdaq_count = sum("IQQ holdings (Nasdaq-100 proxy)" in groups for groups in universe.values())
     return {
         "symbols": len(universe),
         "received": len(rows),

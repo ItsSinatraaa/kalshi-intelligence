@@ -56,13 +56,18 @@ class EquityResearchTests(unittest.TestCase):
     def test_equity_perps_filter_excludes_crypto_and_accepts_stock_or_known_index(self):
         known = {"AAPL", "NVDA"}
         self.assertTrue(_is_equity_perps_market({"asset_class": "equity"}, known))
+        self.assertTrue(_is_equity_perps_market({"asset_class": "Stocks and ETFs"}, known))
+        self.assertTrue(_is_equity_perps_market({"asset_class": "Equity Indices"}, known))
         self.assertTrue(_is_equity_perps_market({"underlying_ticker": "SPY"}, known))
         self.assertTrue(_is_equity_perps_market({"underlying_ticker": "AAPL"}, known))
         self.assertFalse(_is_equity_perps_market({"asset_class": "crypto", "underlying_ticker": "BTC"}, known))
 
     def test_validation_discards_unknown_assets_and_calculates_fee_aware_event_edge(self):
         stocks = [{"ticker": "AAPL"}]
-        perps = [{"ticker": "KX-AAPL-PERP"}]
+        perps = [{
+            "ticker": "KX-AAPL-PERP", "underlying_ticker": "AAPL",
+            "bid": 99.0, "ask": 100.0, "status": "active", "schedule_is_open": True,
+        }]
         events = [{
             "ticker": "KX-SPX-ABOVE",
             "yes_ask": 0.40,
@@ -86,9 +91,23 @@ class EquityResearchTests(unittest.TestCase):
         self.assertEqual([row["ticker"] for row in result["best_stock_buys"]], ["AAPL"])
         self.assertEqual(result["best_stock_buys"][0]["source_urls"], ["https://source.example/article"])
         self.assertEqual([row["ticker"] for row in result["kalshi_perps"]], ["KX-AAPL-PERP"])
+        self.assertEqual(result["kalshi_perps"][0]["direction"], "LONG")
         event = result["kalshi_event_contracts"][0]
         self.assertEqual(event["side"], "YES")
         self.assertAlmostEqual(event["estimated_net_edge_cents"], 28.0)
+
+    def test_perps_direction_becomes_no_trade_when_quotes_are_missing(self):
+        perps = [{
+            "ticker": "KX-AAPL-PERP", "underlying_ticker": "AAPL",
+            "bid": None, "ask": None, "status": "active", "schedule_is_open": True,
+        }]
+        result = _validate_assessment(
+            {"kalshi_perps": [
+                {"ticker": "KX-AAPL-PERP", "direction": "LONG"}
+            ]},
+            [], perps, [], [],
+        )
+        self.assertEqual(result["kalshi_perps"][0]["direction"], "NO_TRADE")
 
     def test_non_positive_fee_adjusted_edge_becomes_no_trade(self):
         events = [{"ticker": "KX-SPX", "yes_ask": 0.65, "no_ask": 0.40}]

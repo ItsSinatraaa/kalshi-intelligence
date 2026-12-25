@@ -18,6 +18,7 @@ class StockScannerTests(unittest.TestCase):
     def _response(content=b"", payload=None):
         response = Mock()
         response.content = content
+        response.text = content.decode("utf-8", errors="replace") if isinstance(content, bytes) else str(content)
         response.json.return_value = payload
         response.raise_for_status.return_value = None
         return response

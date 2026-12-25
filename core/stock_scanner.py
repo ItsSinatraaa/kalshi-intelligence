@@ -38,10 +38,14 @@ def _symbols_from_wikipedia(url, preferred_column):
     aliases = {"symbol", "ticker", "nasdaq symbol", "stock symbol"}
     candidates = []
     for table in tables:
-        for column in table.columns:
+        for column_index, column in enumerate(table.columns):
             header = " ".join(str(part) for part in column) if isinstance(column, tuple) else str(column)
             normalized = " ".join(header.casefold().replace("_", " ").split())
-            raw_values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False).tolist()
+            # Positional access avoids ambiguous or duplicate Wikipedia labels.
+            series = table.iloc[:, column_index]
+            if not isinstance(series, pd.Series):
+                continue
+            raw_values = series.astype(str).str.strip().str.replace(".", "-", regex=False).tolist()
             # A constituent ticker is a short, plain symbol. Score columns by
             # how many values match that shape; this survives Wikipedia header
             # changes and multi-row headers.

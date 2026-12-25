@@ -187,10 +187,10 @@ def _assess(market, evidence):
     return result
 
 
-def research_candidate(market):
+def research_candidate(market, source="manual"):
     """Research one screened market; returns source links and an auditable assessment."""
     daily_limit = int(os.getenv("MAX_RESEARCH_PER_DAY", "4"))
-    quota = reserve_daily_research_slot(daily_limit)
+    quota = reserve_daily_research_slot(daily_limit, source=source, ticker=market.get("ticker"), title=market.get("title") or market.get("subtitle"))
     if not quota["allowed"]:
         raise RuntimeError(
             f"Daily AI research limit reached ({quota['attempts']}/{quota['limit']} UTC). "

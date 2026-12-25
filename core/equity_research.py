@@ -24,7 +24,7 @@ from .storage import (
 logger = logging.getLogger(__name__)
 
 TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9.-]{0,9}$")
-EQUITY_ASSET_CLASSES = {"equity", "equities", "stock", "stocks", "etf", "index", "indices"}
+EQUITY_ASSET_CLASS_TERMS = ("equity", "equities", "stock", "stocks", "etf", "index", "indices")
 INDEX_UNDERLYINGS = {"SPX", "SP500", "SPY", "NDX", "NASDAQ100", "QQQ", "DJI", "DJIA", "DIA", "RUT", "IWM"}
 EQUITY_TERMS = (
     "s&p 500", "s&p", "nasdaq", "dow jones", "russell 2000",
@@ -115,7 +115,8 @@ def _equity_perps_read_url():
 def _is_equity_perps_market(market, known_tickers):
     asset_class = str(market.get("asset_class") or "").strip().lower()
     underlying = str(market.get("underlying_ticker") or "").strip().upper()
-    return asset_class in EQUITY_ASSET_CLASSES or underlying in (known_tickers | INDEX_UNDERLYINGS)
+    has_equity_class = any(term in asset_class for term in EQUITY_ASSET_CLASS_TERMS)
+    return has_equity_class or underlying in (known_tickers | INDEX_UNDERLYINGS)
 
 
 def fetch_active_equity_perps(known_tickers=None, session=None):
@@ -418,12 +419,32 @@ def _validate_assessment(assessment, stock_candidates, perps_markets, event_cont
         direction = str(item.get("direction") or "NO_TRADE").upper()
         if direction not in {"LONG", "SHORT", "NO_TRADE"}:
             direction = "NO_TRADE"
+        market = next(market for market in perps_markets if market["ticker"] == item["ticker"])
+        bid, ask = market.get("bid"), market.get("ask")
+        quote_is_valid = (
+            bid is not None and ask is not None and bid > 0 and ask > 0 and ask >= bid
+        )
+        if (
+            direction in {"LONG", "SHORT"}
+            and (
+                not quote_is_valid
+                or str(market.get("status") or "").lower() != "active"
+                or market.get("schedule_is_open") is False
+            )
+        ):
+            direction = "NO_TRADE"
         confidence = str(item.get("confidence") or "LOW").upper()
         if confidence not in {"LOW", "MEDIUM", "HIGH"}:
             confidence = "LOW"
         valid_perps.append({
-            **item, "ticker": item["ticker"], "direction": direction,
-            "confidence": confidence, "source_urls": clean_urls(item),
+            **item,
+            "ticker": item["ticker"],
+            "underlying_ticker": market.get("underlying_ticker"),
+            "direction": direction,
+            "market_bid": bid,
+            "market_ask": ask,
+            "confidence": confidence,
+            "source_urls": clean_urls(item),
         })
 
     valid_events = []
@@ -496,7 +517,12 @@ def run_equity_research_scan(stock_rows, event_markets, portfolio_positions=None
         logger.warning("Kalshi equity Perps feed unavailable: %s", exc)
         perps_markets = []
         perps_warning = f"Kalshi Perps market data unavailable ({type(exc).__name__}: {exc})."
-    event_contracts = match_equity_event_contracts(event_markets, stock_candidates, limit=20)
+    full_stock_universe = [
+        {"ticker": str(row.get("symbol") or "").strip().upper()}
+        for row in (stock_rows or [])
+        if str(row.get("symbol") or "").strip()
+    ]
+    event_contracts = match_equity_event_contracts(event_markets, full_stock_universe, limit=20)
     limit = daily_limit or int(os.getenv("MAX_RESEARCH_PER_DAY", "4"))
     quota = reserve_daily_research_slot(
         limit, source="manual", ticker="EQUITY_SCAN", title="Full equity and Kalshi market scan"

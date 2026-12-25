@@ -37,31 +37,43 @@ class StockScannerTests(unittest.TestCase):
         self.assertIn("S000", actual)
         self.assertIn("S499", actual)
 
-    def test_nasdaq_reader_uses_public_constituent_json(self):
-        rows = [
-            {"symbol": f"Q{i:03d}", "companyName": f"Company {i}"}
-            for i in range(100)
+    def test_iqq_reader_uses_blackrock_holdings_csv(self):
+        lines = [
+            'iShares Nasdaq 100 ETF',
+            'Fund Holdings as of,"Dec 24, 2026"',
+            'Inception Date,"Jul 08, 2026"',
+            'Shares Outstanding,"64,000,000.00"',
+            'Stock,"-"',
+            'Bond,"-"',
+            'Cash,"-"',
+            'Other,"-"',
+            'Ticker,Name,Type,Sector,Asset Class,Market Value,Weight (%)',
         ]
-        response = self._response(payload={"data": {"data": {"rows": rows}}})
+        lines.extend(
+            f'"Q{i:03d}","Company {i}","EQUITY","Technology","Equity",1000,1.0'
+            for i in range(100)
+        )
+        lines.append('"USD","Cash","CASH","-","Cash",100,0.1')
+        response = self._response(content=("\\n".join(lines)).encode("utf-8"))
         with patch.object(stock_scanner.requests, "get", return_value=response) as get:
-            actual = stock_scanner._download_qqq_tickers()
+            actual = stock_scanner._download_iqq_tickers()
         self.assertEqual(len(actual), 100)
         self.assertIn("Q000", actual)
         self.assertIn("Q099", actual)
-        self.assertIn("api.nasdaq.com/api/quote/list-type/nasdaq100", get.call_args.args[0])
-
+        self.assertNotIn("USD", actual)
+        self.assertIn("latest-holdings.csv", get.call_args.args[0])
     def test_universe_merges_sources_and_caches_them(self):
         spy = [f"S{i:03d}" for i in range(500)]
         nasdaq = ["S000"] + [f"Q{i:03d}" for i in range(99)]
         with patch.object(stock_scanner, "_download_spy_tickers", return_value=spy) as spy_fetch:
-            with patch.object(stock_scanner, "_download_qqq_tickers", return_value=nasdaq) as nasdaq_fetch:
+            with patch.object(stock_scanner, "_download_iqq_tickers", return_value=nasdaq) as nasdaq_fetch:
                 universe = stock_scanner.get_stock_universe()
                 cached = stock_scanner.get_stock_universe()
         self.assertEqual(universe["S000"], [
-            "Nasdaq 100 constituents",
+            "IQQ holdings (Nasdaq-100 proxy)",
             "SPY holdings (S&P 500 proxy)",
         ])
-        self.assertEqual(universe["Q001"], ["Nasdaq 100 constituents"])
+        self.assertEqual(universe["Q001"], ["IQQ holdings (Nasdaq-100 proxy)"])
         self.assertEqual(len(universe), 599)
         self.assertEqual(cached, universe)
         spy_fetch.assert_called_once()
@@ -71,7 +83,7 @@ class StockScannerTests(unittest.TestCase):
         spy = [f"S{i:03d}" for i in range(500)]
         with patch.object(stock_scanner, "_download_spy_tickers", return_value=spy):
             with patch.object(
-                stock_scanner, "_download_qqq_tickers",
+                stock_scanner, "_download_iqq_tickers",
                 side_effect=requests.exceptions.Timeout("Nasdaq timed out"),
             ) as nasdaq_fetch:
                 universe = stock_scanner.get_stock_universe()
@@ -81,16 +93,16 @@ class StockScannerTests(unittest.TestCase):
         self.assertEqual(cached, universe)
         nasdaq_fetch.assert_called_once()
 
-    def test_nasdaq_only_fallback_works_if_spy_source_fails(self):
+    def test_iqq_only_fallback_works_if_spy_source_fails(self):
         nasdaq = [f"Q{i:03d}" for i in range(100)]
         with patch.object(
             stock_scanner, "_download_spy_tickers",
             side_effect=requests.exceptions.HTTPError("SPY unavailable"),
         ):
-            with patch.object(stock_scanner, "_download_qqq_tickers", return_value=nasdaq):
+            with patch.object(stock_scanner, "_download_iqq_tickers", return_value=nasdaq):
                 universe = stock_scanner.get_stock_universe()
         self.assertEqual(len(universe), 100)
-        self.assertEqual(universe["Q000"], ["Nasdaq 100 constituents"])
+        self.assertEqual(universe["Q000"], ["IQQ holdings (Nasdaq-100 proxy)"])
 
     def test_missing_credentials_fails_closed(self):
         with patch.dict("os.environ", {"ALPACA_API_KEY": "", "ALPACA_API_SECRET": ""}):

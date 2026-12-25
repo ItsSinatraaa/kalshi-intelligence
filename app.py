@@ -192,7 +192,7 @@ if stock_rows:
         st.dataframe(stocks_df[["symbol","indices","price","change_pct","volume","volume_ratio","high","low","timestamp","feed"]],
                      use_container_width=True, hide_index=True)
 else:
-    st.info("No successful stock snapshot yet. Check Render application logs for the latest stock-scan error. Alpaca API credentials must be configured in Render.")
+    st.info("No successful stock snapshot yet. Check the latest “Stock scan unavailable” entry in Render application logs. The scanner can operate with SPY holdings while Nasdaq data is unavailable.")
 
 st.divider()
 st.subheader("Hybrid AI research")

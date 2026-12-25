@@ -30,7 +30,7 @@ QQQ_HOLDINGS_URL = (
     "https://www.invesco.com/us/en/financial-products/etfs/"
     "invesco-qqq-trust-series-1.html"
 )
-TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9.\\-]{0,9}$")
+TICKER_PATTERN = re.compile(r"^[A-Z][A-Z0-9.-]{0,9}$")
 NON_EQUITY_TICKERS = {"USD", "CASH", "OTHER", "N/A", "NA", "--", "-"}
 
 
@@ -83,44 +83,42 @@ def _download_spy_tickers():
 
 
 def _download_qqq_tickers():
-    """Read common-stock tickers from Invesco's official QQQ holdings page."""
+    """Read common-stock tickers from Invesco's public QQQ holdings JSON feed."""
+    url = (
+        "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
+        "shareclasses/46090E103/holdings/fund"
+    )
     response = requests.get(
-        QQQ_HOLDINGS_URL, timeout=30,
-        headers={"User-Agent": "Mozilla/5.0 (compatible; KalshiIntelligence/1.0)"},
+        url,
+        params={"idType": "cusip", "productType": "ETF"},
+        timeout=30,
+        headers={
+            "User-Agent": "Mozilla/5.0 (compatible; KalshiIntelligence/1.0)",
+            "Referer": "https://www.invesco.com/",
+        },
     )
     response.raise_for_status()
-    tables = pd.read_html(StringIO(response.text))
-    for table in tables:
-        headers = [
-            " ".join(str(part) for part in col) if isinstance(col, tuple) else str(col)
-            for col in table.columns
-        ]
-        normalized = [" ".join(h.casefold().replace("_", " ").split()) for h in headers]
-        ticker_cols = [i for i, h in enumerate(normalized) if h.strip() in {"ticker", "symbol"}]
-        if not ticker_cols:
-            continue
-        ticker_col = ticker_cols[0]
-        class_cols = [
-            i for i, h in enumerate(normalized)
-            if "class of shares" in h or "security type" in h
-        ]
-        class_col = class_cols[0] if class_cols else None
-        tickers = []
-        for row in table.itertuples(index=False, name=None):
-            if ticker_col >= len(row):
-                continue
-            if class_col is not None:
-                security_type = str(row[class_col]).strip().casefold()
-                if security_type and security_type not in {"common stock", "common shares", "nan", "none"}:
-                    continue
-            ticker = _normalize_ticker(row[ticker_col])
-            if ticker:
-                tickers.append(ticker)
-        tickers = sorted(set(tickers))
-        if len(tickers) >= 90:
-            return tickers
-    raise RuntimeError("Invesco QQQ holdings page did not yield at least 90 common-stock tickers.")
+    payload = response.json()
+    holdings = payload.get("holdings") if isinstance(payload, dict) else None
+    if not isinstance(holdings, list):
+        raise RuntimeError("Invesco QQQ holdings feed returned an unexpected JSON structure.")
 
+    tickers = []
+    for holding in holdings:
+        if not isinstance(holding, dict):
+            continue
+        security_type = str(holding.get("securityTypeName") or "").strip().casefold()
+        # Keep listed common-stock positions; omit cash, swaps, bonds and other
+        # non-stock portfolio lines that can appear in an ETF holdings file.
+        if security_type and security_type not in {"common stock", "common shares"}:
+            continue
+        ticker = _normalize_ticker(holding.get("ticker"))
+        if ticker:
+            tickers.append(ticker)
+    tickers = sorted(set(tickers))
+    if len(tickers) < 90:
+        raise RuntimeError(f"Invesco QQQ holdings feed returned only {len(tickers)} common-stock tickers.")
+    return tickers
 
 def get_stock_universe(force_refresh=False):
     """Merge official SPY and QQQ holdings; cache validated lists for 24 hours."""

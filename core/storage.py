@@ -408,6 +408,34 @@ def get_daily_research_usage(limit=4):
             "limit": limit, "remaining": max(0, limit-attempts), "recent": [dict(x) for x in recent]}
 
 
+
+def save_stock_snapshot(rows):
+    """Replace the latest read-only stock snapshot."""
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS stock_snapshots(
+            symbol TEXT PRIMARY KEY, indices TEXT NOT NULL, price REAL NOT NULL,
+            change_pct REAL, volume INTEGER, volume_ratio REAL, high REAL, low REAL,
+            timestamp TEXT, scanned_at TEXT NOT NULL, feed TEXT NOT NULL)""")
+        conn.execute("DELETE FROM stock_snapshots")
+        conn.executemany("""INSERT INTO stock_snapshots(
+            symbol,indices,price,change_pct,volume,volume_ratio,high,low,timestamp,scanned_at,feed)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?)""", [
+            (r.get("symbol"), r.get("indices",""), r.get("price"), r.get("change_pct"),
+             r.get("volume"), r.get("volume_ratio"), r.get("high"), r.get("low"),
+             r.get("timestamp"), r.get("scanned_at"), r.get("feed","IEX"))
+            for r in rows if r.get("symbol") and r.get("price") is not None
+        ])
+
+
+def get_stock_snapshot():
+    """Return the most recent normalized stock snapshot."""
+    with db() as conn:
+        try:
+            rows = conn.execute("SELECT * FROM stock_snapshots ORDER BY symbol").fetchall()
+        except sqlite3.OperationalError:
+            return []
+    return [dict(row) for row in rows]
+
 def record_ai_usage(record):
     """Persist provider-reported token usage and estimated model cost."""
     with db() as conn:

@@ -23,8 +23,8 @@ UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
 ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
 
 SPY_HOLDINGS_URL = (
-    "https://www.ssga.com/us/en/intermediary/etfs/library-content/products/"
-    "fund-data/etfs/us/holdings-daily-us-en-spy.xlsx"
+    "https://www.ssga.com/library-content/products/fund-data/etfs/us/"
+    "holdings-daily-us-en-spy.xlsx"
 )
 QQQ_HOLDINGS_URL = (
     "https://www.invesco.com/us/en/financial-products/etfs/"
@@ -83,42 +83,57 @@ def _download_spy_tickers():
 
 
 def _download_qqq_tickers():
-    """Read common-stock tickers from Invesco's public QQQ holdings JSON feed."""
-    url = (
-        "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
-        "shareclasses/46090E103/holdings/fund"
-    )
-    response = requests.get(
-        url,
-        params={"idType": "cusip", "productType": "ETF"},
-        timeout=30,
-        headers={
-            "User-Agent": "Mozilla/5.0 (compatible; KalshiIntelligence/1.0)",
-            "Referer": "https://www.invesco.com/",
-        },
-    )
-    response.raise_for_status()
-    payload = response.json()
-    holdings = payload.get("holdings") if isinstance(payload, dict) else None
-    if not isinstance(holdings, list):
-        raise RuntimeError("Invesco QQQ holdings feed returned an unexpected JSON structure.")
+    """Read QQQ common-stock tickers; try Invesco's CUSIP and ticker routes."""
+    endpoints = [
+        (
+            "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
+            "shareclasses/46090E103/holdings/fund",
+            {"idType": "cusip", "productType": "ETF"},
+        ),
+        (
+            "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
+            "shareclasses/QQQ/holdings/fund",
+            {"idType": "ticker", "productType": "ETF"},
+        ),
+    ]
+    errors = []
+    for url, params in endpoints:
+        try:
+            response = requests.get(
+                url,
+                params=params,
+                timeout=30,
+                headers={
+                    "User-Agent": "Mozilla/5.0",
+                    "Accept": "application/json, text/plain, */*",
+                    "Referer": "https://www.invesco.com/",
+                    "Origin": "https://www.invesco.com",
+                },
+            )
+            response.raise_for_status()
+            payload = response.json()
+            holdings = payload.get("holdings") if isinstance(payload, dict) else None
+            if not isinstance(holdings, list):
+                raise RuntimeError("Unexpected JSON structure from Invesco.")
+            tickers = []
+            for holding in holdings:
+                if not isinstance(holding, dict):
+                    continue
+                security_type = str(holding.get("securityTypeName") or "").strip().casefold()
+                if security_type and security_type not in {"common stock", "common shares"}:
+                    continue
+                ticker = _normalize_ticker(holding.get("ticker"))
+                if ticker:
+                    tickers.append(ticker)
+            tickers = sorted(set(tickers))
+            if len(tickers) >= 90:
+                return tickers
+            raise RuntimeError(f"Invesco returned only {len(tickers)} common-stock tickers.")
+        except Exception as exc:
+            errors.append(f"{url}: {exc}")
+            logger.warning("QQQ holdings source failed; trying fallback: %s", exc)
+    raise RuntimeError("All Invesco QQQ holdings endpoints failed: " + " | ".join(errors))
 
-    tickers = []
-    for holding in holdings:
-        if not isinstance(holding, dict):
-            continue
-        security_type = str(holding.get("securityTypeName") or "").strip().casefold()
-        # Keep listed common-stock positions; omit cash, swaps, bonds and other
-        # non-stock portfolio lines that can appear in an ETF holdings file.
-        if security_type and security_type not in {"common stock", "common shares"}:
-            continue
-        ticker = _normalize_ticker(holding.get("ticker"))
-        if ticker:
-            tickers.append(ticker)
-    tickers = sorted(set(tickers))
-    if len(tickers) < 90:
-        raise RuntimeError(f"Invesco QQQ holdings feed returned only {len(tickers)} common-stock tickers.")
-    return tickers
 
 def get_stock_universe(force_refresh=False):
     """Merge official SPY and QQQ holdings; cache validated lists for 24 hours."""
@@ -203,13 +218,18 @@ def scan_once():
 
 
 def _worker():
+    consecutive_failures = 0
     while True:
         try:
             result = scan_once()
+            consecutive_failures = 0
             logger.info("Stock scan complete: %s", result)
+            delay = SCAN_INTERVAL_SECONDS
         except Exception as exc:
-            logger.warning("Stock scan unavailable: %s", exc)
-        time.sleep(SCAN_INTERVAL_SECONDS)
+            consecutive_failures += 1
+            delay = min(60 * (2 ** min(consecutive_failures, 4)), 900)
+            logger.warning("Stock scan unavailable (retry in %ss): %s", delay, exc)
+        time.sleep(delay)
 
 
 def start_stock_scanner():

@@ -331,7 +331,13 @@ def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):
             conn.execute("ALTER TABLE daily_research_usage ADD COLUMN automatic_attempts INTEGER NOT NULL DEFAULT 0")
         conn.execute("""CREATE TABLE IF NOT EXISTS research_attempts(
             id INTEGER PRIMARY KEY, day TEXT NOT NULL, attempted_at TEXT NOT NULL,
-            source TEXT NOT NULL, ticker TEXT, title TEXT, status TEXT NOT NULL DEFAULT 'STARTED')""")
+            source TEXT NOT NULL, ticker TEXT, title TEXT, status TEXT NOT NULL DEFAULT 'STARTED',
+            finished_at TEXT, error TEXT)""")
+        attempt_columns = {row[1] for row in conn.execute("PRAGMA table_info(research_attempts)")}
+        if "finished_at" not in attempt_columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN finished_at TEXT")
+        if "error" not in attempt_columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN error TEXT")
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("SELECT attempts,manual_attempts,automatic_attempts FROM daily_research_usage WHERE day=?", (day,)).fetchone()
         attempts = int(row["attempts"]) if row else 0
@@ -344,9 +350,30 @@ def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):
             VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET attempts=attempts+1,
             manual_attempts=manual_attempts+excluded.manual_attempts,
             automatic_attempts=automatic_attempts+excluded.automatic_attempts""", (day, 1, mi, ai))
-        conn.execute("""INSERT INTO research_attempts(day,attempted_at,source,ticker,title,status)
+        attempt_cursor = conn.execute("""INSERT INTO research_attempts(day,attempted_at,source,ticker,title,status)
             VALUES(?,?,?,?,?,'STARTED')""", (day, datetime.now(timezone.utc).isoformat(), source, str(ticker or ""), str(title or "")))
-        return {"allowed": True, "attempts": attempts+1, "manual": manual+mi, "automatic": automatic+ai, "remaining": max(0, limit-attempts-1), "limit": limit, "day": day}
+        return {"allowed": True, "attempts": attempts+1, "manual": manual+mi, "automatic": automatic+ai, "remaining": max(0, limit-attempts-1), "limit": limit, "day": day, "attempt_id": attempt_cursor.lastrowid}
+
+
+def mark_daily_research_attempt(attempt_id, status, error=None):
+    """Mark a reserved research attempt as completed or failed."""
+    status = str(status or "").strip().upper()
+    if status not in {"COMPLETED", "FAILED"}:
+        raise ValueError("Research attempt status must be COMPLETED or FAILED")
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS research_attempts(
+            id INTEGER PRIMARY KEY, day TEXT NOT NULL, attempted_at TEXT NOT NULL,
+            source TEXT NOT NULL, ticker TEXT, title TEXT, status TEXT NOT NULL DEFAULT 'STARTED',
+            finished_at TEXT, error TEXT)""")
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(research_attempts)")}
+        if "finished_at" not in columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN finished_at TEXT")
+        if "error" not in columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN error TEXT")
+        conn.execute("""UPDATE research_attempts SET status=?,finished_at=?,error=?
+            WHERE id=? AND status='STARTED'""",
+            (status, datetime.now(timezone.utc).isoformat(),
+             str(error)[:400] if error else None, int(attempt_id)))
 
 
 def get_daily_research_usage(limit=4):
@@ -362,11 +389,21 @@ def get_daily_research_usage(limit=4):
             conn.execute("ALTER TABLE daily_research_usage ADD COLUMN manual_attempts INTEGER NOT NULL DEFAULT 0")
         if "automatic_attempts" not in columns:
             conn.execute("ALTER TABLE daily_research_usage ADD COLUMN automatic_attempts INTEGER NOT NULL DEFAULT 0")
+        conn.execute("""CREATE TABLE IF NOT EXISTS research_attempts(
+            id INTEGER PRIMARY KEY, day TEXT NOT NULL, attempted_at TEXT NOT NULL,
+            source TEXT NOT NULL, ticker TEXT, title TEXT, status TEXT NOT NULL DEFAULT 'STARTED',
+            finished_at TEXT, error TEXT)""")
+        attempt_columns = {row[1] for row in conn.execute("PRAGMA table_info(research_attempts)")}
+        if "finished_at" not in attempt_columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN finished_at TEXT")
+        if "error" not in attempt_columns:
+            conn.execute("ALTER TABLE research_attempts ADD COLUMN error TEXT")
         row = conn.execute("SELECT * FROM daily_research_usage WHERE day=?", (day,)).fetchone()
         attempts = int(row["attempts"]) if row else 0
         manual = int(row["manual_attempts"]) if row else 0
         automatic = int(row["automatic_attempts"]) if row else 0
-        recent = conn.execute("SELECT attempted_at,source,ticker,title,status FROM research_attempts WHERE day=? ORDER BY id DESC LIMIT 20", (day,)).fetchall()
+        recent = conn.execute("""SELECT attempted_at,source,ticker,title,status,finished_at,error
+            FROM research_attempts WHERE day=? ORDER BY id DESC LIMIT 20""", (day,)).fetchall()
     return {"day": day, "attempts": attempts, "manual": manual, "automatic": automatic,
             "limit": limit, "remaining": max(0, limit-attempts), "recent": [dict(x) for x in recent]}
 

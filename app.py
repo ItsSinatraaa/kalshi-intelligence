@@ -15,6 +15,8 @@ from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summar
                           get_prediction_performance, get_daily_research_usage)
 from core.prediction_resolver import resolve_pending_predictions
 from core.kalshi import KalshiClient
+from core.stock_scanner import start_stock_scanner
+from core.storage import get_stock_snapshot
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -26,6 +28,7 @@ st.set_page_config(page_title="Kalshi Intelligence", page_icon="📈", layout="w
 init()
 start_collector()
 start_automation()
+start_stock_scanner()
 st.title("Kalshi Market Intelligence")
 st.caption("Market research and paper-trade approval dashboard · No live orders are submitted")
 
@@ -142,6 +145,48 @@ st.dataframe(view[["ticker", "title", "category", "yes_bid", "yes_ask", "no_bid"
                             "no_bid": st.column_config.NumberColumn(format="$%.3f"),
                             "no_ask": st.column_config.NumberColumn(format="$%.3f"),
                             "spread_cents": st.column_config.NumberColumn(format="%.1f¢")})
+
+st.divider()
+st.subheader("Live stock scanner · S&P 500 + Nasdaq 100")
+st.caption("Read-only market data from Alpaca's IEX feed. Prices update approximately every 60 seconds during service operation; IEX is a single exchange feed, not consolidated SIP coverage. This scanner does not place stock trades.")
+stock_rows = get_stock_snapshot()
+if stock_rows:
+    stocks_df = pd.DataFrame(stock_rows)
+    scanned_values = stocks_df["scanned_at"].dropna()
+    latest_stock_scan = scanned_values.max() if not scanned_values.empty else "unknown"
+    s1, s2, s3 = st.columns(3)
+    s1.metric("Stocks scanned", f"{len(stocks_df):,}")
+    s2.metric("Advancers", f"{int((stocks_df['change_pct'] > 0).sum()):,}")
+    s3.metric("Decliners", f"{int((stocks_df['change_pct'] < 0).sum()):,}")
+    st.caption(f"Last successful stock scan: {latest_stock_scan} · Feed: IEX")
+    movers = stocks_df.dropna(subset=["change_pct"]).sort_values("change_pct", ascending=False)
+    gainers, losers = st.columns(2)
+    with gainers:
+        st.markdown("**Top gainers**")
+        st.dataframe(movers.head(10)[["symbol","indices","price","change_pct","volume","volume_ratio"]],
+                     use_container_width=True, hide_index=True,
+                     column_config={"price": st.column_config.NumberColumn(format="$%.2f"),
+                                    "change_pct": st.column_config.NumberColumn(format="%.2f%%"),
+                                    "volume_ratio": st.column_config.NumberColumn(format="%.2fx")})
+    with losers:
+        st.markdown("**Top decliners**")
+        st.dataframe(movers.tail(10).sort_values("change_pct")[["symbol","indices","price","change_pct","volume","volume_ratio"]],
+                     use_container_width=True, hide_index=True,
+                     column_config={"price": st.column_config.NumberColumn(format="$%.2f"),
+                                    "change_pct": st.column_config.NumberColumn(format="%.2f%%"),
+                                    "volume_ratio": st.column_config.NumberColumn(format="%.2fx")})
+    st.markdown("**Highest relative volume**")
+    volume_df = stocks_df.dropna(subset=["volume_ratio"]).sort_values("volume_ratio", ascending=False).head(20)
+    st.dataframe(volume_df[["symbol","indices","price","change_pct","volume","volume_ratio"]],
+                 use_container_width=True, hide_index=True,
+                 column_config={"price": st.column_config.NumberColumn(format="$%.2f"),
+                                "change_pct": st.column_config.NumberColumn(format="%.2f%%"),
+                                "volume_ratio": st.column_config.NumberColumn(format="%.2fx")})
+    with st.expander("Full stock universe snapshot"):
+        st.dataframe(stocks_df[["symbol","indices","price","change_pct","volume","volume_ratio","high","low","timestamp","feed"]],
+                     use_container_width=True, hide_index=True)
+else:
+    st.info("Stock scanner is waiting for its first successful scan. Add ALPACA_API_KEY and ALPACA_API_SECRET to Render to enable it.")
 
 st.divider()
 st.subheader("Hybrid AI research")

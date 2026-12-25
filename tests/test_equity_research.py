@@ -100,6 +100,17 @@ class EquityResearchTests(unittest.TestCase):
         )
         self.assertEqual(result["kalshi_event_contracts"][0]["side"], "NO_TRADE")
 
+    def test_event_contract_without_valid_ask_cannot_be_recommended(self):
+        events = [{"ticker": "KX-SPX", "yes_ask": None, "no_ask": None}]
+        result = _validate_assessment(
+            {"kalshi_event_contracts": [
+                {"ticker": "KX-SPX", "side": "YES", "estimated_yes_probability": 0.90}
+            ]},
+            [], [], events, [],
+        )
+        self.assertEqual(result["kalshi_event_contracts"][0]["side"], "NO_TRADE")
+        self.assertIsNone(result["kalshi_event_contracts"][0]["displayed_side_ask"])
+
 
 if __name__ == "__main__":
     unittest.main()

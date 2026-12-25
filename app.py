@@ -17,6 +17,7 @@ from core.prediction_resolver import resolve_pending_predictions
 from core.kalshi import KalshiClient
 from core.stock_scanner import start_stock_scanner
 from core.storage import get_stock_snapshot
+from core.equity_research import run_equity_research_scan, parse_portfolio_positions
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -193,6 +194,147 @@ if stock_rows:
                      use_container_width=True, hide_index=True)
 else:
     st.info("No successful stock snapshot yet. Check the latest “Stock scan unavailable” entry in Render application logs. The scanner can operate with SPY holdings while iShares Nasdaq-100 holdings are unavailable.")
+
+st.divider()
+st.subheader("One-click Equity Research · Stocks, ETFs and Kalshi")
+st.caption(
+    "Scans the existing SPY/Nasdaq-100 stock universe, active Kalshi equity/index perpetual futures, "
+    "and equity-related event contracts in the saved Kalshi market snapshot. The research shortlist is "
+    "bounded to control API usage; it is not a scan of every U.S.-listed security."
+)
+with st.expander("Portfolio context (optional)", expanded=True):
+    portfolio_text = st.text_area(
+        "Positions you currently hold",
+        key="equity_portfolio_positions",
+        height=110,
+        placeholder="AAPL, 2, 195.00\nNVDA, 1, 140.00",
+        help="Enter one holding per line as TICKER, SHARES, AVERAGE_COST. Leave blank if you do not want to provide holdings.",
+    )
+    st.caption(
+        "Holdings are entered manually for this scan. Blank input means your positions are unknown, "
+        "not that your portfolio is empty. The scan does not infer your available cash or affordability."
+    )
+portfolio_positions, portfolio_errors = parse_portfolio_positions(portfolio_text)
+if portfolio_errors:
+    for portfolio_error in portfolio_errors:
+        st.warning(portfolio_error)
+elif portfolio_positions:
+    st.caption(f"{len(portfolio_positions)} holding(s) supplied for portfolio-overlap checks.")
+if st.button(
+    "Run Full Market Scan",
+    type="primary",
+    disabled=(not stock_rows or bool(portfolio_errors)),
+    key="run_full_equity_scan",
+):
+    with st.spinner("Screening stocks and Kalshi markets, retrieving evidence, and running one combined AI assessment..."):
+        try:
+            equity_scan = run_equity_research_scan(
+                stock_rows,
+                raw,
+                portfolio_positions=portfolio_positions,
+            )
+            st.session_state["latest_equity_scan"] = equity_scan
+            st.success(
+                f"Research complete · {len(equity_scan['stock_candidates'])} stock candidates · "
+                f"{len(equity_scan['perps_markets'])} equity/index Perps markets · "
+                f"{len(equity_scan['event_contracts'])} equity-related event contracts."
+            )
+        except Exception as exc:
+            st.error(f"Full market scan could not complete: {exc}")
+latest_equity_scan = st.session_state.get("latest_equity_scan")
+if latest_equity_scan:
+    equity_assessment = latest_equity_scan.get("assessment", {})
+    st.caption(
+        f"Last scan: {latest_equity_scan.get('scanned_at', 'unknown')} · "
+        f"Underlying stock snapshot rows: {latest_equity_scan.get('stocks_screened', 0):,} · "
+        f"AI research attempts: {latest_equity_scan.get('quota', {}).get('attempts', 'unknown')}/"
+        f"{latest_equity_scan.get('quota', {}).get('limit', 'unknown')} for the UTC day."
+    )
+    if latest_equity_scan.get("perps_warning"):
+        st.warning(latest_equity_scan["perps_warning"])
+    if equity_assessment.get("market_overview"):
+        st.markdown("**Market overview**")
+        st.write(equity_assessment["market_overview"])
+
+    st.markdown("**Best stock / ETF candidates**")
+    stock_recommendations = equity_assessment.get("best_stock_buys") or []
+    if stock_recommendations:
+        stock_result_df = pd.DataFrame(stock_recommendations)
+        stock_columns = [
+            column for column in (
+                "ticker", "action", "confidence", "time_horizon", "thesis",
+                "portfolio_fit", "catalysts", "risks",
+            ) if column in stock_result_df.columns
+        ]
+        st.dataframe(stock_result_df[stock_columns], use_container_width=True, hide_index=True)
+    else:
+        st.info("The AI did not return any validated stock candidates. This can be the correct result when evidence is insufficient.")
+
+    st.markdown("**Kalshi equity / index perpetual futures**")
+    perps_recommendations = equity_assessment.get("kalshi_perps") or []
+    if perps_recommendations:
+        perps_result_df = pd.DataFrame(perps_recommendations)
+        perps_columns = [
+            column for column in ("ticker", "underlying_ticker", "direction", "confidence", "thesis", "risks")
+            if column in perps_result_df.columns
+        ]
+        st.dataframe(perps_result_df[perps_columns], use_container_width=True, hide_index=True)
+    else:
+        st.info("No validated equity/index Perps direction was returned, or the Perps market-data endpoint was unavailable.")
+
+    st.markdown("**Kalshi stock-market event contracts**")
+    event_recommendations = equity_assessment.get("kalshi_event_contracts") or []
+    if event_recommendations:
+        event_result_df = pd.DataFrame(event_recommendations)
+        event_columns = [
+            column for column in (
+                "ticker", "side", "confidence", "estimated_yes_probability",
+                "displayed_side_ask", "estimated_fee_per_contract",
+                "estimated_net_edge_cents", "thesis", "risks",
+            ) if column in event_result_df.columns
+        ]
+        st.dataframe(event_result_df[event_columns], use_container_width=True, hide_index=True)
+        st.caption(
+            "Event-contract edge is calculated from the displayed ask and the project's generic fee estimate. "
+            "A non-positive fee-adjusted edge is automatically changed to NO_TRADE. Quotes are snapshots, not executable guarantees."
+        )
+    else:
+        st.info("No validated stock/index event-contract opportunities were returned.")
+
+    portfolio_assessment = equity_assessment.get("portfolio_assessment") or {}
+    st.markdown("**Portfolio fit and concentration checks**")
+    for label, key in (
+        ("Positions recognized", "known_positions"),
+        ("Concentration risks", "concentration_risks"),
+        ("Overlapping exposures", "overlapping_exposures"),
+        ("Missing information", "missing_information"),
+    ):
+        values = portfolio_assessment.get(key) or []
+        if values:
+            st.markdown(f"**{label}**")
+            for value in values:
+                st.write(f"• {value}")
+    for label, key in (("Reasons to stay out", "no_trade_reasons"), ("Data limitations", "data_limitations")):
+        values = equity_assessment.get(key) or []
+        if values:
+            st.markdown(f"**{label}**")
+            for value in values:
+                st.write(f"• {value}")
+
+    st.markdown("**Research evidence**")
+    for source in latest_equity_scan.get("evidence") or []:
+        source_title = source.get("title") or source.get("url")
+        source_url = source.get("url")
+        if source_title and source_url:
+            st.markdown(f"- [{source_title}]({source_url})")
+    st.caption(
+        "One full scan uses one attempt from the existing shared daily AI research quota and one combined AI model call. "
+        "It is research only: no stock orders or Kalshi orders are submitted. Stock rankings start from one-day "
+        "price/volume activity and are not a substitute for a full fundamental data feed."
+    )
+else:
+    if not stock_rows:
+        st.info("The full research scan becomes available after the stock scanner saves its first successful Alpaca snapshot.")
 
 st.divider()
 st.subheader("Hybrid AI research")

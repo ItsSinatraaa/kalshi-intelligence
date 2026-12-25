@@ -174,10 +174,32 @@ if screened:
         format_func=lambda x: f'{x["ticker"]} · score {x["screen_score"]:.2f} · {x["title"][:85]}',
         key="ai_research_market",
     )
+    event_details = None
+    event_ticker = chosen_research.get("event_ticker")
+    if event_ticker:
+        try:
+            event_client = KalshiClient()
+            try:
+                event_details = event_client.get_event(event_ticker)
+            finally:
+                event_client.close()
+        except Exception as exc:
+            st.caption(f"Event details unavailable for {event_ticker}: {type(exc).__name__}")
+    event_name = (event_details or {}).get("title") or chosen_research.get("event_title")
+    event_subtitle = (event_details or {}).get("sub_title") or (event_details or {}).get("subtitle")
+    if event_name or event_subtitle:
+        st.info("Market context: " + " · ".join(str(x) for x in [chosen_research.get("category"), event_name, event_subtitle, chosen_research.get("title")] if x))
+    else:
+        st.info("Market context: " + " · ".join(str(x) for x in [chosen_research.get("category"), chosen_research.get("title")] if x) + (f" · Event ticker: {event_ticker}" if event_ticker else ""))
     if st.button("Run AI research on this market", type="primary"):
         with st.spinner("Searching evidence and evaluating the market..."):
             try:
-                research = research_candidate(chosen_research, source="manual")
+                research_market = dict(chosen_research)
+                if event_name:
+                    research_market["event_title"] = event_name
+                if event_subtitle:
+                    research_market["event_subtitle"] = event_subtitle
+                research = research_candidate(research_market, source="manual")
                 save_ai_research(research)
                 st.session_state["latest_ai_research"] = research
             except Exception as exc:

@@ -15,11 +15,15 @@ from .storage import save_stock_snapshot, get_stock_snapshot
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _started = False
-_universe_cache = None
-_universe_cached_at = 0.0
+_spy_symbols_cache = None
+_nasdaq_symbols_cache = None
+_spy_next_refresh = 0.0
+_nasdaq_next_refresh = 0.0
 _universe_cache_lock = threading.Lock()
 SCAN_INTERVAL_SECONDS = 60
-UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
+SPY_REFRESH_SECONDS = 24 * 60 * 60
+NASDAQ_REFRESH_SECONDS = 6 * 60 * 60
+SOURCE_RETRY_SECONDS = 10 * 60
 ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
 
 SPY_HOLDINGS_URL = (
@@ -121,32 +125,49 @@ def _download_qqq_tickers():
 
 
 def get_stock_universe(force_refresh=False):
-    """Merge official SPY and QQQ holdings; cache validated lists for 24 hours."""
-    global _universe_cache, _universe_cached_at
+    """Refresh SPY and Nasdaq sources independently; use whichever is available."""
+    global _spy_symbols_cache, _nasdaq_symbols_cache
+    global _spy_next_refresh, _nasdaq_next_refresh
+
     with _universe_cache_lock:
         now = time.monotonic()
-        if (
-            not force_refresh
-            and _universe_cache is not None
-            and now - _universe_cached_at < UNIVERSE_REFRESH_SECONDS
-        ):
-            return {symbol: groups[:] for symbol, groups in _universe_cache.items()}
+        spy_error = None
+        nasdaq_error = None
 
-        # Publish a new cache only after both sources pass validation. A failed
-        # refresh must not replace a previously good universe with partial data.
-        spy = _download_spy_tickers()
-        qqq = _download_qqq_tickers()
+        if force_refresh or now >= _spy_next_refresh:
+            try:
+                _spy_symbols_cache = _download_spy_tickers()
+                _spy_next_refresh = now + SPY_REFRESH_SECONDS
+            except Exception as exc:
+                spy_error = str(exc)
+                _spy_next_refresh = now + SOURCE_RETRY_SECONDS
+                logger.warning("SPY holdings source unavailable: %s", exc)
+
+        if force_refresh or now >= _nasdaq_next_refresh:
+            try:
+                _nasdaq_symbols_cache = _download_qqq_tickers()
+                _nasdaq_next_refresh = now + NASDAQ_REFRESH_SECONDS
+            except Exception as exc:
+                nasdaq_error = str(exc)
+                _nasdaq_next_refresh = now + SOURCE_RETRY_SECONDS
+                logger.warning("Nasdaq-100 source unavailable; continuing without it: %s", exc)
+
         memberships = {}
-        for symbol in spy:
+        for symbol in _spy_symbols_cache or []:
             memberships.setdefault(symbol, set()).add("SPY holdings (S&P 500 proxy)")
-        for symbol in qqq:
-            memberships.setdefault(symbol, set()).add("QQQ holdings (Nasdaq-100 proxy)")
-        refreshed = {symbol: sorted(groups) for symbol, groups in memberships.items()}
-        if len(refreshed) < 500:
-            raise RuntimeError(f"Combined SPY/QQQ holdings returned only {len(refreshed)} unique tickers.")
-        _universe_cache = refreshed
-        _universe_cached_at = time.monotonic()
-        return {symbol: groups[:] for symbol, groups in _universe_cache.items()}
+        for symbol in _nasdaq_symbols_cache or []:
+            memberships.setdefault(symbol, set()).add("Nasdaq 100 constituents")
+
+        if not memberships:
+            errors = "; ".join(
+                item for item in [
+                    f"SPY: {spy_error}" if spy_error else None,
+                    f"Nasdaq 100: {nasdaq_error}" if nasdaq_error else None,
+                ] if item
+            )
+            raise RuntimeError("No constituent source is currently available. " + errors)
+
+        return {symbol: sorted(groups) for symbol, groups in memberships.items()}
 
 
 def scan_once():
@@ -193,11 +214,16 @@ def scan_once():
     if not rows:
         raise RuntimeError("Alpaca returned no stock snapshots for the SPY/QQQ holdings universe.")
     save_stock_snapshot(rows)
+    spy_count = sum("SPY holdings (S&P 500 proxy)" in groups for groups in universe.values())
+    nasdaq_count = sum("Nasdaq 100 constituents" in groups for groups in universe.values())
     return {
         "symbols": len(universe),
         "received": len(rows),
-        "spy_source": "State Street SPY daily holdings",
-        "qqq_source": "Invesco QQQ holdings",
+        "spy_symbols": spy_count,
+        "nasdaq_symbols": nasdaq_count,
+        "coverage": "SPY + Nasdaq 100" if spy_count and nasdaq_count else (
+            "SPY only" if spy_count else "Nasdaq 100 only"
+        ),
         "scanned_at": datetime.now(timezone.utc).isoformat(),
     }
 

@@ -43,9 +43,12 @@ def _symbols_from_wikipedia(url, preferred_column):
             normalized = " ".join(header.casefold().replace("_", " ").split())
             # Positional access avoids ambiguous or duplicate Wikipedia labels.
             series = table.iloc[:, column_index]
-            if not isinstance(series, pd.Series):
-                continue
-            raw_values = series.astype(str).str.strip().str.replace(".", "-", regex=False).tolist()
+            # Convert individual cells; Wikipedia tables can contain mixed scalar/object columns.
+            cell_values = series.tolist() if hasattr(series, "tolist") else [series]
+            raw_values = [
+                str(value).strip().replace(".", "-")
+                for value in cell_values if value is not None
+            ]
             # A constituent ticker is a short, plain symbol. Score columns by
             # how many values match that shape; this survives Wikipedia header
             # changes and multi-row headers.

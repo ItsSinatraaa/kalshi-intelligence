@@ -83,56 +83,41 @@ def _download_spy_tickers():
 
 
 def _download_qqq_tickers():
-    """Read QQQ common-stock tickers; try Invesco's CUSIP and ticker routes."""
-    endpoints = [
-        (
-            "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
-            "shareclasses/46090E103/holdings/fund",
-            {"idType": "cusip", "productType": "ETF"},
-        ),
-        (
-            "https://dng-api.invesco.com/cache/v1/accounts/en_US/"
-            "shareclasses/QQQ/holdings/fund",
-            {"idType": "ticker", "productType": "ETF"},
-        ),
-    ]
-    errors = []
-    for url, params in endpoints:
-        try:
-            response = requests.get(
-                url,
-                params=params,
-                timeout=30,
-                headers={
-                    "User-Agent": "Mozilla/5.0",
-                    "Accept": "application/json, text/plain, */*",
-                    "Referer": "https://www.invesco.com/",
-                    "Origin": "https://www.invesco.com",
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
-            holdings = payload.get("holdings") if isinstance(payload, dict) else None
-            if not isinstance(holdings, list):
-                raise RuntimeError("Unexpected JSON structure from Invesco.")
-            tickers = []
-            for holding in holdings:
-                if not isinstance(holding, dict):
-                    continue
-                security_type = str(holding.get("securityTypeName") or "").strip().casefold()
-                if security_type and security_type not in {"common stock", "common shares"}:
-                    continue
-                ticker = _normalize_ticker(holding.get("ticker"))
-                if ticker:
-                    tickers.append(ticker)
-            tickers = sorted(set(tickers))
-            if len(tickers) >= 90:
-                return tickers
-            raise RuntimeError(f"Invesco returned only {len(tickers)} common-stock tickers.")
-        except Exception as exc:
-            errors.append(f"{url}: {exc}")
-            logger.warning("QQQ holdings source failed; trying fallback: %s", exc)
-    raise RuntimeError("All Invesco QQQ holdings endpoints failed: " + " | ".join(errors))
+    """Read Nasdaq-100 symbols from Nasdaq's public list-type JSON endpoint."""
+    url = "https://api.nasdaq.com/api/quote/list-type/nasdaq100"
+    response = requests.get(
+        url,
+        timeout=30,
+        headers={
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/131.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/plain, */*",
+            "Accept-Language": "en-US,en;q=0.9",
+            "Origin": "https://www.nasdaq.com",
+            "Referer": "https://www.nasdaq.com/",
+        },
+    )
+    response.raise_for_status()
+    payload = response.json()
+    rows = (
+        payload.get("data", {}).get("data", {}).get("rows", [])
+        if isinstance(payload, dict) else []
+    )
+    if not isinstance(rows, list):
+        raise RuntimeError("Nasdaq constituent endpoint returned an unexpected JSON structure.")
+    tickers = sorted({
+        ticker
+        for row in rows
+        if isinstance(row, dict)
+        for ticker in [_normalize_ticker(row.get("symbol"))]
+        if ticker
+    })
+    if len(tickers) < 90:
+        raise RuntimeError(f"Nasdaq constituent endpoint returned only {len(tickers)} valid symbols.")
+    return tickers
 
 
 def get_stock_universe(force_refresh=False):

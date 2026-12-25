@@ -1,5 +1,6 @@
 """Read-only S&P 500 and Nasdaq-100 scanner using Alpaca market data."""
 import logging
+from io import StringIO
 import os
 import threading
 import time
@@ -13,6 +14,9 @@ from .storage import save_stock_snapshot, get_stock_snapshot
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
 _started = False
+_universe_cache = None
+_universe_cached_at = 0.0
+_universe_cache_lock = threading.Lock()
 SCAN_INTERVAL_SECONDS = 60
 UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
 ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
@@ -29,7 +33,7 @@ def _headers():
 def _symbols_from_wikipedia(url, preferred_column):
     response = requests.get(url, timeout=20, headers={"User-Agent": "KalshiIntelligence/1.0"})
     response.raise_for_status()
-    tables = pd.read_html(response.text)
+    tables = pd.read_html(StringIO(response.text))
     for table in tables:
         for column in table.columns:
             if str(column).strip().casefold() == preferred_column.casefold():
@@ -41,8 +45,13 @@ def _symbols_from_wikipedia(url, preferred_column):
 
 
 def get_stock_universe():
-    """Fetch current index constituents; return deduplicated symbols and membership."""
-    sp500_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
+    """Fetch and cache current index constituents for up to 24 hours."""
+    global _universe_cache, _universe_cached_at
+    now = time.monotonic()
+    with _universe_cache_lock:
+        if _universe_cache is not None and now - _universe_cached_at < UNIVERSE_REFRESH_SECONDS:
+            return _universe_cache.copy()
+        sp500_url = "https://en.wikipedia.org/wiki/List_of_S%26P_500_companies"
     nasdaq_url = "https://en.wikipedia.org/wiki/Nasdaq-100"
     sp500 = _symbols_from_wikipedia(sp500_url, "Symbol")
     nasdaq = _symbols_from_wikipedia(nasdaq_url, "Ticker")
@@ -51,7 +60,9 @@ def get_stock_universe():
         memberships.setdefault(symbol, set()).add("S&P 500")
     for symbol in nasdaq:
         memberships.setdefault(symbol, set()).add("Nasdaq 100")
-    return {symbol: sorted(groups) for symbol, groups in memberships.items()}
+    _universe_cache = {symbol: sorted(groups) for symbol, groups in memberships.items()}
+    _universe_cached_at = time.monotonic()
+    return _universe_cache.copy()
 
 
 def scan_once():

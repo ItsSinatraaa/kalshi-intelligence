@@ -9,7 +9,6 @@ import math
 import os
 import re
 from datetime import datetime, timezone
-from urllib.parse import quote
 
 import requests
 
@@ -369,7 +368,7 @@ def _call_research_model(stock_candidates, perps_markets, event_contracts, portf
     payload = response.json()
     usage = payload.get("usage") or {}
     actual_model = payload.get("model") or model
-    estimated_cost, pricing_source = _estimate_usage_cost(actual_model, usage)
+    estimated_cost, pricing_source = _estimate_usage_cost(model, usage)
     record_ai_usage({
         "model": actual_model,
         "input_tokens": usage.get("prompt_tokens"),

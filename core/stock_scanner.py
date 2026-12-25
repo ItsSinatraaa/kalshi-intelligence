@@ -36,23 +36,33 @@ def _symbols_from_wikipedia(url, preferred_column):
     tables = pd.read_html(StringIO(response.text))
     preferred = preferred_column.casefold()
     aliases = {"symbol", "ticker", "nasdaq symbol", "stock symbol"}
+    candidates = []
     for table in tables:
         for column in table.columns:
-            # Wikipedia occasionally publishes multi-row headers, which pandas
-            # represents as tuples. Flatten them before matching.
             header = " ".join(str(part) for part in column) if isinstance(column, tuple) else str(column)
             normalized = " ".join(header.casefold().replace("_", " ").split())
-            if preferred not in normalized and not any(alias in normalized for alias in aliases):
-                continue
-            values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False)
-            symbols = [x for x in values.tolist() if x and x.casefold() not in {"nan", "none"}]
-            # Reject header/footer text and require a full index-sized list of
-            # plausible US ticker symbols (letters, digits, dots/hyphens).
-            symbols = [x for x in symbols if x.replace("-", "").replace(".", "").isalnum() and len(x) <= 12]
+            raw_values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False).tolist()
+            # A constituent ticker is a short, plain symbol. Score columns by
+            # how many values match that shape; this survives Wikipedia header
+            # changes and multi-row headers.
+            symbols = [
+                value for value in raw_values
+                if value and value.casefold() not in {"nan", "none"}
+                and value.replace("-", "").replace(".", "").isalnum()
+                and len(value) <= 12
+                and any(ch.isalpha() for ch in value)
+            ]
+            header_match = preferred in normalized or any(alias in normalized for alias in aliases)
+            score = len(symbols) if header_match else len(symbols) - 1000
             if len(symbols) >= 90:
-                return symbols
-    raise RuntimeError(f"Could not identify constituent symbols from {url}; table headers: {[list(map(str, t.columns)) for t in tables[:8]]}")
-
+                candidates.append((score, symbols, header))
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+    raise RuntimeError(
+        f"Could not identify constituent symbols from {url}; "
+        f"table headers: {[list(map(str, t.columns)) for t in tables[:12]]}"
+    )
 
 def get_stock_universe():
     """Fetch and cache current index constituents for up to 24 hours."""

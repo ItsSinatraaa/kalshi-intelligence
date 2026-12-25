@@ -135,7 +135,7 @@ def run_research_cycle():
     researched = proposals = 0
     for _, market in candidates[:MAX_RESEARCH_PER_CYCLE]:
         try:
-            result = research_candidate(market)
+            result = research_candidate(market, source="automatic")
             save_ai_research(result)
             researched += 1
             generated = _proposal_from_research(market, result)

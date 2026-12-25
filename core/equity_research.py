@@ -440,12 +440,15 @@ def _validate_assessment(assessment, stock_candidates, perps_markets, event_cont
         ask = market.get("yes_ask") if side == "YES" else market.get("no_ask")
         net_edge_cents = None
         estimated_fee = None
-        if side in {"YES", "NO"} and probability is not None and ask is not None and 0 < ask < 1:
-            side_probability = probability if side == "YES" else 1.0 - probability
-            estimated_fee = float(fee_estimate(D(ask), 1))
-            net_edge_cents = round((side_probability - ask - estimated_fee) * 100, 2)
-            if net_edge_cents <= 0:
+        if side in {"YES", "NO"}:
+            if probability is None or ask is None or not 0 < ask < 1:
                 side = "NO_TRADE"
+            else:
+                side_probability = probability if side == "YES" else 1.0 - probability
+                estimated_fee = float(fee_estimate(D(ask), 1))
+                net_edge_cents = round((side_probability - ask - estimated_fee) * 100, 2)
+                if net_edge_cents <= 0:
+                    side = "NO_TRADE"
         confidence = str(item.get("confidence") or "LOW").upper()
         if confidence not in {"LOW", "MEDIUM", "HIGH"}:
             confidence = "LOW"

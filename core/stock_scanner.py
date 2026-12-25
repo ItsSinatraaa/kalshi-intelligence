@@ -34,14 +34,24 @@ def _symbols_from_wikipedia(url, preferred_column):
     response = requests.get(url, timeout=20, headers={"User-Agent": "KalshiIntelligence/1.0"})
     response.raise_for_status()
     tables = pd.read_html(StringIO(response.text))
+    preferred = preferred_column.casefold()
+    aliases = {"symbol", "ticker", "nasdaq symbol", "stock symbol"}
     for table in tables:
         for column in table.columns:
-            if str(column).strip().casefold() == preferred_column.casefold():
-                values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False)
-                symbols = [x for x in values.tolist() if x and x != "nan"]
-                if len(symbols) >= 90:
-                    return symbols
-    raise RuntimeError(f"Could not identify constituent symbols from {url}")
+            # Wikipedia occasionally publishes multi-row headers, which pandas
+            # represents as tuples. Flatten them before matching.
+            header = " ".join(str(part) for part in column) if isinstance(column, tuple) else str(column)
+            normalized = " ".join(header.casefold().replace("_", " ").split())
+            if preferred not in normalized and not any(alias in normalized for alias in aliases):
+                continue
+            values = table[column].astype(str).str.strip().str.replace(".", "-", regex=False)
+            symbols = [x for x in values.tolist() if x and x.casefold() not in {"nan", "none"}]
+            # Reject header/footer text and require a full index-sized list of
+            # plausible US ticker symbols (letters, digits, dots/hyphens).
+            symbols = [x for x in symbols if x.replace("-", "").replace(".", "").isalnum() and len(x) <= 12]
+            if len(symbols) >= 90:
+                return symbols
+    raise RuntimeError(f"Could not identify constituent symbols from {url}; table headers: {[list(map(str, t.columns)) for t in tables[:8]]}")
 
 
 def get_stock_universe():

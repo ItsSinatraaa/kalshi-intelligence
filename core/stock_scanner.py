@@ -1,6 +1,6 @@
 """Read-only stock scanner using SPY/QQQ holdings as index proxies and Alpaca prices."""
 import logging
-from io import BytesIO, StringIO
+from io import BytesIO
 import os
 import re
 import threading
@@ -23,7 +23,7 @@ UNIVERSE_REFRESH_SECONDS = 24 * 60 * 60
 ALPACA_DATA_URL = "https://data.alpaca.markets/v2"
 
 SPY_HOLDINGS_URL = (
-    "https://www.ssga.com/us/en/intermediary/library-content/products/"
+    "https://www.ssga.com/us/en/intermediary/etfs/library-content/products/"
     "fund-data/etfs/us/holdings-daily-us-en-spy.xlsx"
 )
 QQQ_HOLDINGS_URL = (
@@ -55,7 +55,7 @@ def _download_spy_tickers():
     """Read the ticker column from State Street's official daily SPY XLSX."""
     response = requests.get(
         SPY_HOLDINGS_URL, timeout=30,
-        headers={"User-Agent": "KalshiIntelligence/1.0"},
+        headers={"User-Agent": "KalshiIntelligence/1.0", "Referer": "https://www.ssga.com/"},
     )
     response.raise_for_status()
     workbook = pd.read_excel(BytesIO(response.content), header=None, engine="openpyxl")

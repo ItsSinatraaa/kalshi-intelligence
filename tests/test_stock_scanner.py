@@ -54,7 +54,7 @@ class StockScannerTests(unittest.TestCase):
             for i in range(100)
         )
         lines.append('"USD","Cash","CASH","-","Cash",100,0.1')
-        response = self._response(content=("\\n".join(lines)).encode("utf-8"))
+        response = self._response(content=("\n".join(lines)).encode("utf-8"))
         with patch.object(stock_scanner.requests, "get", return_value=response) as get:
             actual = stock_scanner._download_iqq_tickers()
         self.assertEqual(len(actual), 100)
@@ -62,6 +62,7 @@ class StockScannerTests(unittest.TestCase):
         self.assertIn("Q099", actual)
         self.assertNotIn("USD", actual)
         self.assertIn("latest-holdings.csv", get.call_args.args[0])
+
     def test_universe_merges_sources_and_caches_them(self):
         spy = [f"S{i:03d}" for i in range(500)]
         nasdaq = ["S000"] + [f"Q{i:03d}" for i in range(99)]

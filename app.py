@@ -341,7 +341,7 @@ else:
 
 st.divider()
 st.subheader("Hybrid AI research")
-st.caption("The deterministic screen ranks markets first. When AUTO_RESEARCH_ENABLED=true, a background worker researches up to two new candidates every two hours and can create paper-only proposals for your approval. Manual research remains available. No live orders are placed.")
+st.caption("The deterministic screen ranks markets first. When AUTO_RESEARCH_ENABLED=true, a background worker may research up to one candidate per UTC day and can create paper-only proposals for your approval. Automatic research cannot consume the manual research allowance. No live orders are placed.")
 research_limit = int(__import__("os").getenv("MAX_RESEARCH_PER_DAY", "4"))
 research_usage = get_daily_research_usage(research_limit)
 q1, q2, q3, q4 = st.columns(4)
@@ -349,7 +349,12 @@ q1.metric("Daily research attempts", f'{research_usage["attempts"]}/{research_us
 q2.metric("Manual attempts", research_usage["manual"])
 q3.metric("Automatic attempts", research_usage["automatic"])
 q4.metric("Attempts remaining", research_usage["remaining"])
-st.caption(f'Research quota resets at 00:00 UTC ({research_usage["day"]}). Manual and automatic research share this daily limit.')
+st.caption(
+    f'Research quota resets at 00:00 UTC ({research_usage["day"]}). The daily limit remains '
+    f'{research_usage["limit"]} total attempts. Automatic research is capped at '
+    f'{research_usage["automatic_limit"]} attempt(s)/day and only uses capacity before manual '
+    'research starts, preserving the rest for your scans. Manual research takes priority.'
+)
 if research_usage["recent"]:
     st.markdown("**Today's research attempts**")
     attempt_df = pd.DataFrame(research_usage["recent"])

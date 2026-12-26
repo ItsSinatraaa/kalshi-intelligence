@@ -361,7 +361,7 @@ def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):
         if attempts >= limit:
             reason = "daily_limit"
         elif source == "automatic" and (
-            automatic >= automatic_limit or attempts >= automatic_limit
+            manual > 0 or automatic >= automatic_limit or attempts >= automatic_limit
         ):
             # Automation may use only the first available slot(s). Once a user/manual
             # scan starts, all unused capacity belongs to manual research.
@@ -441,7 +441,7 @@ def get_daily_research_usage(limit=4):
         recent = conn.execute("""SELECT attempted_at,source,ticker,title,status,finished_at,error
             FROM research_attempts WHERE day=? ORDER BY id DESC LIMIT 20""", (day,)).fetchall()
     remaining = max(0, limit-attempts)
-    automatic_remaining = max(0, min(automatic_limit-automatic, automatic_limit-attempts))
+    automatic_remaining = 0 if manual > 0 else max(0, min(automatic_limit-automatic, automatic_limit-attempts))
     return {
         "day": day, "attempts": attempts, "manual": manual, "automatic": automatic,
         "limit": limit, "remaining": remaining, "manual_remaining": remaining,

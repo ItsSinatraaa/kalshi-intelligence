@@ -62,8 +62,11 @@ class DailyResearchQuotaTests(unittest.TestCase):
         self.assertIsNotNone(records["MANUAL1"]["finished_at"])
 
     def test_manual_research_takes_priority_when_started_first(self):
-        first = storage.reserve_daily_research_slot(4, source="manual", ticker="MANUAL1")
-        automatic = storage.reserve_daily_research_slot(4, source="automatic", ticker="AUTO1")
+        # Even with a larger configured automatic allowance, the first manual
+        # attempt pauses automation for the rest of the UTC day.
+        with patch.dict(os.environ, {"MAX_AUTO_RESEARCH_PER_DAY": "2"}):
+            first = storage.reserve_daily_research_slot(4, source="manual", ticker="MANUAL1")
+            automatic = storage.reserve_daily_research_slot(4, source="automatic", ticker="AUTO1")
         self.assertTrue(first["allowed"])
         self.assertFalse(automatic["allowed"])
         self.assertEqual(automatic["reason"], "automatic_daily_limit")

@@ -320,7 +320,7 @@ def _automatic_research_daily_limit(limit):
         configured = int(os.getenv("MAX_AUTO_RESEARCH_PER_DAY", "1"))
     except (TypeError, ValueError):
         configured = 1
-    return min(max(0, configured), max(1, int(limit)))
+    return min(max(0, configured), max(0, int(limit) - 1))
 
 
 def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):

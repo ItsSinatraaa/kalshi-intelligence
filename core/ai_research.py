@@ -195,6 +195,12 @@ def research_candidate(market, source="manual"):
     daily_limit = int(os.getenv("MAX_RESEARCH_PER_DAY", "4"))
     quota = reserve_daily_research_slot(daily_limit, source=source, ticker=market.get("ticker"), title=market.get("title") or market.get("subtitle"))
     if not quota["allowed"]:
+        if source == "automatic" and quota.get("reason") == "automatic_daily_limit":
+            raise RuntimeError(
+                f"Automatic research allowance reached ({quota['automatic']}/"
+                f"{quota['automatic_limit']} UTC). Remaining daily capacity is reserved "
+                "for manual research. No additional research request was sent."
+            )
         raise RuntimeError(
             f"Daily AI research limit reached ({quota['attempts']}/{quota['limit']} UTC). "
             "No additional research request was sent."

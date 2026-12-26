@@ -314,11 +314,21 @@ def has_proposal_for_ticker(ticker):
     return row is not None
 
 
+def _automatic_research_daily_limit(limit):
+    """Return the bounded automatic-research allowance; default preserves 3 of 4 manual slots."""
+    try:
+        configured = int(os.getenv("MAX_AUTO_RESEARCH_PER_DAY", "1"))
+    except (TypeError, ValueError):
+        configured = 1
+    return min(max(0, configured), max(1, int(limit)))
+
+
 def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):
-    """Atomically reserve and attribute one research attempt for the current UTC day."""
+    """Atomically reserve one UTC-day attempt, prioritizing manual research over automation."""
     day = datetime.now(timezone.utc).date().isoformat()
     limit = max(1, int(limit))
     source = "automatic" if str(source).lower() == "automatic" else "manual"
+    automatic_limit = _automatic_research_daily_limit(limit)
     with db() as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS daily_research_usage(
             day TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
@@ -339,21 +349,46 @@ def reserve_daily_research_slot(limit=4, source="manual", ticker="", title=""):
         if "error" not in attempt_columns:
             conn.execute("ALTER TABLE research_attempts ADD COLUMN error TEXT")
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT attempts,manual_attempts,automatic_attempts FROM daily_research_usage WHERE day=?", (day,)).fetchone()
+        row = conn.execute(
+            "SELECT attempts,manual_attempts,automatic_attempts FROM daily_research_usage WHERE day=?",
+            (day,),
+        ).fetchone()
         attempts = int(row["attempts"]) if row else 0
         manual = int(row["manual_attempts"]) if row else 0
         automatic = int(row["automatic_attempts"]) if row else 0
+
+        reason = None
         if attempts >= limit:
-            return {"allowed": False, "attempts": attempts, "manual": manual, "automatic": automatic, "remaining": 0, "limit": limit, "day": day}
+            reason = "daily_limit"
+        elif source == "automatic" and (
+            automatic >= automatic_limit or attempts >= automatic_limit
+        ):
+            # Automation may use only the first available slot(s). Once a user/manual
+            # scan starts, all unused capacity belongs to manual research.
+            reason = "automatic_daily_limit"
+
+        if reason:
+            return {
+                "allowed": False, "reason": reason, "attempts": attempts,
+                "manual": manual, "automatic": automatic, "remaining": max(0, limit-attempts),
+                "limit": limit, "automatic_limit": automatic_limit, "day": day,
+            }
+
         mi, ai = (1, 0) if source == "manual" else (0, 1)
         conn.execute("""INSERT INTO daily_research_usage(day,attempts,manual_attempts,automatic_attempts)
             VALUES(?,?,?,?) ON CONFLICT(day) DO UPDATE SET attempts=attempts+1,
             manual_attempts=manual_attempts+excluded.manual_attempts,
-            automatic_attempts=automatic_attempts+excluded.automatic_attempts""", (day, 1, mi, ai))
+            automatic_attempts=automatic_attempts+excluded.automatic_attempts""",
+            (day, 1, mi, ai))
         attempt_cursor = conn.execute("""INSERT INTO research_attempts(day,attempted_at,source,ticker,title,status)
-            VALUES(?,?,?,?,?,'STARTED')""", (day, datetime.now(timezone.utc).isoformat(), source, str(ticker or ""), str(title or "")))
-        return {"allowed": True, "attempts": attempts+1, "manual": manual+mi, "automatic": automatic+ai, "remaining": max(0, limit-attempts-1), "limit": limit, "day": day, "attempt_id": attempt_cursor.lastrowid}
-
+            VALUES(?,?,?,?,?,'STARTED')""",
+            (day, datetime.now(timezone.utc).isoformat(), source, str(ticker or ""), str(title or "")))
+        return {
+            "allowed": True, "attempts": attempts+1, "manual": manual+mi,
+            "automatic": automatic+ai, "remaining": max(0, limit-attempts-1),
+            "limit": limit, "automatic_limit": automatic_limit, "day": day,
+            "attempt_id": attempt_cursor.lastrowid,
+        }
 
 def mark_daily_research_attempt(attempt_id, status, error=None):
     """Mark a reserved research attempt as completed or failed."""
@@ -377,9 +412,10 @@ def mark_daily_research_attempt(attempt_id, status, error=None):
 
 
 def get_daily_research_usage(limit=4):
-    """Return today's UTC research quota and the markets consuming attempts."""
+    """Return today's UTC quota, manual/automatic counts, and protected automatic allowance."""
     day = datetime.now(timezone.utc).date().isoformat()
     limit = max(1, int(limit))
+    automatic_limit = _automatic_research_daily_limit(limit)
     with db() as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS daily_research_usage(
             day TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
@@ -404,10 +440,14 @@ def get_daily_research_usage(limit=4):
         automatic = int(row["automatic_attempts"]) if row else 0
         recent = conn.execute("""SELECT attempted_at,source,ticker,title,status,finished_at,error
             FROM research_attempts WHERE day=? ORDER BY id DESC LIMIT 20""", (day,)).fetchall()
-    return {"day": day, "attempts": attempts, "manual": manual, "automatic": automatic,
-            "limit": limit, "remaining": max(0, limit-attempts), "recent": [dict(x) for x in recent]}
-
-
+    remaining = max(0, limit-attempts)
+    automatic_remaining = max(0, min(automatic_limit-automatic, automatic_limit-attempts))
+    return {
+        "day": day, "attempts": attempts, "manual": manual, "automatic": automatic,
+        "limit": limit, "remaining": remaining, "manual_remaining": remaining,
+        "automatic_limit": automatic_limit, "automatic_remaining": automatic_remaining,
+        "recent": [dict(x) for x in recent],
+    }
 
 def save_stock_snapshot(rows):
     """Replace the latest read-only stock snapshot."""

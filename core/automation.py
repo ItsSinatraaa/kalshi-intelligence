@@ -13,7 +13,8 @@ from .discord_alerts import notify
 from .prediction_resolver import resolve_pending_predictions
 from .storage import (
     get_market_snapshot, get_multivariate_market_snapshot, get_ai_research,
-    save_ai_research, add_proposal, has_proposal_for_ticker, get_proposals,
+    get_daily_research_usage, save_ai_research, add_proposal,
+    has_proposal_for_ticker, get_proposals,
 )
 
 logger = logging.getLogger(__name__)
@@ -132,8 +133,15 @@ def run_research_cycle():
             candidates.append((candidate["screen_score"], market))
     candidates.sort(key=lambda item: item[0], reverse=True)
 
+    daily_limit = int(os.getenv("MAX_RESEARCH_PER_DAY", "4"))
+    quota = get_daily_research_usage(daily_limit)
+    automatic_slots = min(MAX_RESEARCH_PER_CYCLE, quota.get("automatic_remaining", 0))
+    if automatic_slots <= 0:
+        state = "manual_capacity_protected" if quota.get("remaining", 0) > 0 else "daily_quota_exhausted"
+        return {"state": state, "researched": 0, "proposals": 0}
+
     researched = proposals = 0
-    for _, market in candidates[:MAX_RESEARCH_PER_CYCLE]:
+    for _, market in candidates[:automatic_slots]:
         try:
             result = research_candidate(market, source="automatic")
             save_ai_research(result)

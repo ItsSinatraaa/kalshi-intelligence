@@ -17,6 +17,7 @@ from .analytics import D, fee_estimate
 from .config import KALSHI_ENV
 from .storage import (
     mark_daily_research_attempt,
+    save_equity_research_scan,
     record_ai_usage,
     reserve_daily_research_slot,
 )
@@ -559,6 +560,8 @@ def run_equity_research_scan(stock_rows, event_markets, portfolio_positions=None
                 "day": quota["day"],
             },
         }
+        persistence = save_equity_research_scan(result)
+        result["performance_record"] = persistence
         if attempt_id is not None:
             mark_daily_research_attempt(attempt_id, "COMPLETED")
         return result

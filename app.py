@@ -12,7 +12,8 @@ from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
 from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summary,
-                          get_prediction_performance, get_daily_research_usage)
+                          get_prediction_performance, get_daily_research_usage,
+                          get_equity_research_performance)
 from core.prediction_resolver import resolve_pending_predictions
 from core.kalshi import KalshiClient
 from core.stock_scanner import start_stock_scanner
@@ -338,6 +339,28 @@ if latest_equity_scan:
 else:
     if not stock_rows:
         st.info("The full research scan becomes available after the stock scanner saves its first successful Alpaca snapshot.")
+
+st.divider()
+st.subheader("Equity Research History & Audit")
+equity_history = get_equity_research_performance(limit=100)
+h1, h2, h3, h4 = st.columns(4)
+h1.metric("Saved scans", f'{len(equity_history["scans"]):,}')
+h2.metric("Saved stock signals", f'{equity_history["stocks"]:,}')
+h3.metric("Saved Kalshi Perps signals", f'{equity_history["perps"]:,}')
+h4.metric("Saved event-contract signals", f'{equity_history["events"]:,}')
+st.caption(
+    "Every completed one-click scan is now saved with its timestamp, recommendation, confidence, "
+    "entry quote where available, thesis, and source links. This is the audit baseline; outcome "
+    "scores will only be displayed once reliable follow-up price/settlement observations are recorded."
+)
+if equity_history["signals"]:
+    st.markdown("**Recent recorded recommendations**")
+    st.dataframe(pd.DataFrame(equity_history["signals"]), use_container_width=True, hide_index=True)
+if equity_history["scans"]:
+    st.markdown("**Recent scan runs**")
+    st.dataframe(pd.DataFrame(equity_history["scans"]), use_container_width=True, hide_index=True)
+else:
+    st.info("No completed one-click equity scans have been recorded yet. The next completed scan will appear here.")
 
 st.divider()
 st.subheader("Hybrid AI research")

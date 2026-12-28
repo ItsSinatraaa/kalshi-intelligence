@@ -12,12 +12,15 @@ from core.automation import start_automation
 from core.discord_alerts import notify
 from core.ai_research import screen_candidate, research_candidate
 from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summary,
-                          get_prediction_performance, get_daily_research_usage)
+                          get_prediction_performance, get_daily_research_usage,
+                          get_equity_research_performance)
 from core.prediction_resolver import resolve_pending_predictions
 from core.kalshi import KalshiClient
 from core.stock_scanner import start_stock_scanner
 from core.storage import get_stock_snapshot
 from core.equity_research import run_equity_research_scan, parse_portfolio_positions
+from core.equity_outcomes import (sync_equity_event_predictions,
+    resolve_equity_event_predictions, get_equity_event_performance)
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -338,6 +341,55 @@ if latest_equity_scan:
 else:
     if not stock_rows:
         st.info("The full research scan becomes available after the stock scanner saves its first successful Alpaca snapshot.")
+
+st.divider()
+st.subheader("Equity Research History & Audit")
+equity_history = get_equity_research_performance(limit=100)
+h1, h2, h3, h4 = st.columns(4)
+h1.metric("Saved scans", f'{len(equity_history["scans"]):,}')
+h2.metric("Saved stock signals", f'{equity_history["stocks"]:,}')
+h3.metric("Saved Kalshi Perps signals", f'{equity_history["perps"]:,}')
+h4.metric("Saved event-contract signals", f'{equity_history["events"]:,}')
+st.caption(
+    "Every completed one-click scan is now saved with its timestamp, recommendation, confidence, "
+    "entry quote where available, thesis, and source links. This is the audit baseline; outcome "
+    "scores will only be displayed once reliable follow-up price/settlement observations are recorded."
+)
+if equity_history["signals"]:
+    st.markdown("**Recent recorded recommendations**")
+    st.dataframe(pd.DataFrame(equity_history["signals"]), use_container_width=True, hide_index=True)
+if equity_history["scans"]:
+    st.markdown("**Recent scan runs**")
+    st.dataframe(pd.DataFrame(equity_history["scans"]), use_container_width=True, hide_index=True)
+else:
+    st.info("No completed one-click equity scans have been recorded yet. The next completed scan will appear here.")
+
+st.markdown("**Kalshi event-contract outcome tracking**")
+st.caption("Eligible YES/NO recommendations are compared with Kalshi's official finalized settlement result. NO_TRADE signals and non-binary/void outcomes are not scored.")
+if st.button("Refresh equity event settlements"):
+    with st.spinner("Checking official Kalshi settlement results..."):
+        try:
+            added = sync_equity_event_predictions()
+            update = resolve_equity_event_predictions(max_markets=100)
+            st.success(
+                f"New forecasts queued: {added} · checked: {update['checked']} · "
+                f"newly resolved: {update['resolved']} · pending/non-binary: "
+                f"{update['not_settled_or_nonbinary']} · errors: {update['errors']}."
+            )
+        except Exception as exc:
+            st.error(f"Event outcome refresh failed: {exc}")
+event_performance = get_equity_event_performance()
+e1, e2, e3, e4 = st.columns(4)
+e1.metric("Event forecasts", f"{event_performance['total']:,}")
+e2.metric("Settled", f"{event_performance['resolved']:,}")
+e3.metric("Awaiting settlement", f"{event_performance['outstanding']:,}")
+e4.metric("Mean Brier score", f"{event_performance['mean_brier']:.3f}" if event_performance["mean_brier"] is not None else "Not available")
+event_accuracy = event_performance["directional_accuracy"]
+st.metric("Event directional accuracy (50% threshold)",
+          f"{event_accuracy:.1%}" if event_accuracy is not None else "Not available")
+if event_performance["forecasts"]:
+    event_forecast_df = pd.DataFrame(event_performance["forecasts"])
+    st.dataframe(event_forecast_df, use_container_width=True, hide_index=True)
 
 st.divider()
 st.subheader("Hybrid AI research")

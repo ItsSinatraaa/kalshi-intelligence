@@ -531,3 +531,81 @@ def get_ai_usage_summary():
             FROM ai_usage ORDER BY id DESC LIMIT 30""").fetchall()
     return {"day": dict(rows), "month": dict(month_row),
             "recent": [dict(row) for row in recent], "utc_day": day, "utc_month": month}
+
+
+def save_equity_research_scan(record):
+    """Persist the complete one-click equity scan and its individual recommendations."""
+    scanned_at = record.get("scanned_at") or datetime.now(timezone.utc).isoformat()
+    assessment = record.get("assessment") or {}
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS equity_research_scans(
+            id INTEGER PRIMARY KEY, scanned_at TEXT NOT NULL, model TEXT,
+            stocks_screened INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS equity_research_signals(
+            id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, scanned_at TEXT NOT NULL,
+            instrument_type TEXT NOT NULL, ticker TEXT NOT NULL, action TEXT NOT NULL,
+            confidence TEXT, entry_price REAL, horizon TEXT, thesis TEXT,
+            source_urls TEXT, payload TEXT NOT NULL,
+            FOREIGN KEY(scan_id) REFERENCES equity_research_scans(id))""")
+        scan_cursor = conn.execute(
+            "INSERT INTO equity_research_scans(scanned_at,model,stocks_screened,payload) VALUES(?,?,?,?)",
+            (scanned_at, record.get("model"), int(record.get("stocks_screened") or 0),
+             json.dumps(record, separators=(",", ":"), ensure_ascii=False)))
+        scan_id = scan_cursor.lastrowid
+        stock_prices = {
+            str(row.get("ticker") or "").upper(): row.get("price")
+            for row in record.get("stock_candidates") or []
+        }
+        signals = []
+        for key, instrument_type, action_key, price_key in (
+            ("best_stock_buys", "stock", "action", "ticker"),
+            ("kalshi_perps", "kalshi_perp", "direction", "ticker"),
+            ("kalshi_event_contracts", "kalshi_event", "side", "ticker"),
+        ):
+            for item in assessment.get(key) or []:
+                if not isinstance(item, dict):
+                    continue
+                ticker = str(item.get(price_key) or "").upper()
+                entry_price = stock_prices.get(ticker) if instrument_type == "stock" else (
+                    item.get("market_ask") if instrument_type == "kalshi_perp" else item.get("displayed_side_ask")
+                )
+                signals.append((
+                    scan_id, scanned_at, instrument_type, ticker,
+                    str(item.get(action_key) or "NO_TRADE").upper(),
+                    str(item.get("confidence") or "LOW").upper(),
+                    entry_price, str(item.get("time_horizon") or ""),
+                    str(item.get("thesis") or ""),
+                    json.dumps(item.get("source_urls") or []),
+                    json.dumps(item, separators=(",", ":"), ensure_ascii=False),
+                ))
+        conn.executemany("""INSERT INTO equity_research_signals(
+            scan_id,scanned_at,instrument_type,ticker,action,confidence,entry_price,
+            horizon,thesis,source_urls,payload) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", signals)
+        return {"scan_id": scan_id, "signals_saved": len(signals)}
+
+
+def get_equity_research_performance(limit=100):
+    """Return saved equity scans and recommendation counts for audit/performance tracking."""
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS equity_research_scans(
+            id INTEGER PRIMARY KEY, scanned_at TEXT NOT NULL, model TEXT,
+            stocks_screened INTEGER NOT NULL DEFAULT 0, payload TEXT NOT NULL)""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS equity_research_signals(
+            id INTEGER PRIMARY KEY, scan_id INTEGER NOT NULL, scanned_at TEXT NOT NULL,
+            instrument_type TEXT NOT NULL, ticker TEXT NOT NULL, action TEXT NOT NULL,
+            confidence TEXT, entry_price REAL, horizon TEXT, thesis TEXT,
+            source_urls TEXT, payload TEXT NOT NULL)""")
+        scans = [dict(row) for row in conn.execute(
+            "SELECT id,scanned_at,model,stocks_screened FROM equity_research_scans ORDER BY id DESC LIMIT ?",
+            (max(1, int(limit)),)).fetchall()]
+        signals = [dict(row) for row in conn.execute(
+            "SELECT id,scan_id,scanned_at,instrument_type,ticker,action,confidence,entry_price,horizon,thesis FROM equity_research_signals ORDER BY id DESC LIMIT ?",
+            (max(1, int(limit))*20,)).fetchall()]
+        totals = conn.execute("""SELECT COUNT(*) AS total,
+            SUM(CASE WHEN instrument_type='stock' THEN 1 ELSE 0 END) AS stocks,
+            SUM(CASE WHEN instrument_type='kalshi_perp' THEN 1 ELSE 0 END) AS perps,
+            SUM(CASE WHEN instrument_type='kalshi_event' THEN 1 ELSE 0 END) AS events
+            FROM equity_research_signals""").fetchone()
+    return {"scans": scans, "signals": signals, "total_signals": int(totals["total"] or 0),
+            "stocks": int(totals["stocks"] or 0), "perps": int(totals["perps"] or 0),
+            "events": int(totals["events"] or 0)}

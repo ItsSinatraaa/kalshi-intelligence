@@ -467,9 +467,11 @@ if screened:
     chosen_research = st.selectbox(
         "Research a shortlisted market",
         shortlist,
-        format_func=lambda x: f'{x["ticker"]} · score {x["screen_score"]:.2f} · {x["title"][:85]}',
+        format_func=lambda x: f'{x["ticker"]} · rank {x["screen_score"]:.2f}/10 · {x["title"][:85]}',
+        help="Scanner Rank is a market-screening score based on liquidity, open interest, spread and price position. It is not a YES probability or a confidence percentage.",
         key="ai_research_market",
     )
+    st.caption("Scanner Rank helps prioritize which markets to research. It does not predict whether a contract resolves YES or NO.")
     event_details = None
     event_ticker = chosen_research.get("event_ticker")
     if event_ticker:
@@ -503,19 +505,32 @@ if screened:
     latest_research = st.session_state.get("latest_ai_research")
     if latest_research:
         assessment = latest_research.get("assessment", {})
-        st.markdown(f'**Latest result: {assessment.get("decision", "PASS")} · Confidence: {assessment.get("confidence", "LOW")}**')
         fair_yes = assessment.get("fair_yes")
-        st.write(f'AI estimated YES probability: {fair_yes:.1%}' if fair_yes is not None else "AI probability: unavailable; PASS.")
-        st.write(assessment.get("summary", "No summary returned."))
-        for heading, key in [("Supporting facts", "supporting_facts"), ("Counterarguments", "counterarguments"), ("Uncertainties", "uncertainties"), ("Resolution risks", "resolution_risks")]:
-            values = assessment.get(key) or assessment.get("uncertainties" if key == "uncertainties" else key) or []
-            if values:
-                st.markdown(f"**{heading}**")
-                for value in values:
-                    st.write(f"• {value}")
-        st.markdown("**Evidence sources**")
-        for source in latest_research.get("evidence", []):
-            st.markdown(f'- [{source.get("title") or source.get("url")}]({source.get("url")})')
+        decision = assessment.get("decision", "PASS")
+        confidence = assessment.get("confidence", "LOW")
+        market_yes = latest_research.get("screen", {}).get("midpoint")
+        st.markdown(f"**AI assessment: {decision} · {confidence} confidence**")
+        if fair_yes is not None:
+            ai_no = 1.0 - float(fair_yes)
+            st.metric("AI estimated outcome", f"{float(fair_yes):.0%} YES", f"{ai_no:.0%} NO")
+            if market_yes is not None:
+                difference_pp = (float(fair_yes) - float(market_yes)) * 100
+                st.metric("Market-implied YES probability", f"{float(market_yes):.0%}",
+                          f"{difference_pp:+.1f} percentage points vs AI")
+                st.caption("Positive difference means the AI estimates YES is more likely than the market midpoint suggests. Negative means the AI estimate is lower. This is a probability difference, not guaranteed profit.")
+            st.write(assessment.get("summary", "No short explanation returned."))
+        else:
+            st.info("No usable AI probability. The system passed on this market because the evidence or resolution details were insufficient.")
+        with st.expander("Why the AI reached this assessment", expanded=False):
+            for heading, key in [("Supporting facts", "supporting_facts"), ("Counterarguments", "counterarguments"), ("Uncertainties", "uncertainties"), ("Resolution risks", "resolution_risks")]:
+                values = assessment.get(key) or []
+                if values:
+                    st.markdown(f"**{heading}**")
+                    for value in values:
+                        st.write(f"• {value}")
+        with st.expander("Research sources", expanded=False):
+            for source in latest_research.get("evidence", []):
+                st.markdown(f'- [{source.get("title") or source.get("url")}]({source.get("url")})')
 else:
     st.info("No markets currently meet the screening thresholds. Adjust minimum volume or maximum spread in the sidebar if appropriate.")
 history = get_ai_research(10)

@@ -14,7 +14,7 @@ import requests
 import websocket
 
 from .stock_scanner import get_stock_universe
-from .storage import save_stream_message, save_stream_status, get_stock_snapshot, get_stock_snapshot
+from .storage import save_stream_message, save_stream_status, get_stock_snapshot
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()

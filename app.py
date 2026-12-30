@@ -38,6 +38,24 @@ start_market_streams()
 st.title("Kalshi Market Intelligence")
 st.caption("Market research and paper-trade approval dashboard · No live orders are submitted")
 
+# Stream status is informational; the existing REST collectors remain the fallback.
+stream_status = get_stream_status()
+status_cols = st.columns(2)
+for col, feed, label in [
+    (status_cols[0], "alpaca_stocks", "Stock stream (IEX)"),
+    (status_cols[1], "kalshi_event_contracts", "Kalshi event-contract stream"),
+]:
+    state = stream_status.get(feed, {}).get("state", "starting")
+    message = stream_status.get(feed, {}).get("message", "Waiting for stream worker.")
+    with col:
+        if state == "connected":
+            st.success(f"{label}: connected")
+        elif state in {"disabled", "error", "reconnecting"}:
+            st.warning(f"{label}: {state} · {message}")
+        else:
+            st.info(f"{label}: {state} · {message}")
+
+
 with st.sidebar:
     st.subheader("Connection")
     st.write(f"Environment: **{KALSHI_ENV.upper()}**")

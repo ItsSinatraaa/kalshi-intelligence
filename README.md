@@ -26,7 +26,7 @@ The dashboard builds a large-cap stock universe from two independent public sour
 
 The web service can run two optional read-only Alpaca WebSocket workers when `ALPACA_API_KEY` and `ALPACA_API_SECRET` are configured:
 - IEX stock minute bars for up to 30 of the most active saved SPY/Nasdaq-100 proxy constituents (the REST scanner continues covering the full universe).
-- Kalshi event-contract trades and top-of-book quotes through Alpaca's event-contract stream. The worker requests active contract reference data and subscribes to a bounded set (100 symbols by default, configurable up to 500).
+- Kalshi event-contract trades and top-of-book quotes through Alpaca's event-contract stream. The worker requests active contract reference data and subscribes to a bounded set (100 symbols by default, configurable up to 500). Stock streaming defaults to 30 symbols to stay within the standard Alpaca equity WebSocket subscription allowance; the REST scanner still covers the full constituent list.
 
 Latest stream events and connection health are persisted to SQLite. Reconnects use bounded exponential backoff. Existing REST collectors and snapshots remain the fallback; a stream outage does not disable market research. The streams are read-only and contain no order-submission code. Actual event-contract availability depends on the Alpaca account's market-data entitlements and symbol limits. The worker runs in the Render web-service process and therefore restarts with that service.
 

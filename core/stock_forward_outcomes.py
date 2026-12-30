@@ -133,9 +133,13 @@ def resolve_stock_forward_outcomes(max_symbols=50):
                 conn.executemany("""UPDATE stock_forward_outcomes SET error=?
                     WHERE id=? AND status='PENDING'""",
                     [(str(exc)[:400], row["id"]) for row in ticker_rows])
-    return {"symbols_checked": checked, "resolved": resolved, "pending": sum(
-        1 for row in rows if row["horizon_sessions"] in HORIZONS
-    ) - resolved, "errors": errors}
+    with db() as conn:
+        _ensure_table(conn)
+        pending = conn.execute(
+            "SELECT COUNT(*) FROM stock_forward_outcomes WHERE status='PENDING'"
+        ).fetchone()[0]
+    return {"symbols_checked": checked, "resolved": resolved,
+            "pending": int(pending or 0), "errors": errors}
 
 
 def get_stock_forward_performance():

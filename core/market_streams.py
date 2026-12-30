@@ -80,8 +80,8 @@ def _run_stream(feed, url, channels, symbols_provider):
             state = {"authenticated": False, "subscribed": False}
 
             def on_open(ws):
-                ws.send(json.dumps({"action": "auth", "key": key, "secret": secret}))
-                _status(feed, "connecting", "Socket open; authenticating.")
+                # Credentials are supplied in the WebSocket handshake headers.
+                _status(feed, "connecting", "Socket open; awaiting provider authentication.")
 
             def on_message(ws, raw):
                 nonlocal delay

@@ -14,7 +14,7 @@ import requests
 import websocket
 
 from .stock_scanner import get_stock_universe
-from .storage import save_stream_message, save_stream_status
+from .storage import save_stream_message, save_stream_status, get_stock_snapshot
 
 logger = logging.getLogger(__name__)
 _lock = threading.Lock()
@@ -131,15 +131,29 @@ def _run_stream(feed, url, channels, symbols_provider):
 
 
 def _stock_symbols(key, secret):
-    # The existing scanner already caches the SPY/Nasdaq-100 holdings universe.
-    return sorted(get_stock_universe().keys())
+    # Basic Alpaca equity subscriptions are limited; stream the most active 30
+    # saved constituents while the REST scanner continues covering the full universe.
+    try:
+        limit = max(1, min(30, int(os.getenv("ALPACA_STOCK_STREAM_SYMBOL_LIMIT", "30"))))
+    except (TypeError, ValueError):
+        limit = 30
+    rows = get_stock_snapshot()
+    ranked = sorted(rows, key=lambda row: float(row.get("volume") or 0), reverse=True)
+    symbols = [str(row.get("symbol") or "").strip() for row in ranked if row.get("symbol")]
+    if not symbols:
+        symbols = sorted(get_stock_universe().keys())
+    return symbols[:limit]
 
 
 def _event_symbols(key, secret):
+    try:
+        limit = max(1, min(500, int(os.getenv("ALPACA_EVENT_STREAM_SYMBOL_LIMIT", "100"))))
+    except (TypeError, ValueError):
+        limit = 100
     return _event_contract_symbols({
         "APCA-API-KEY-ID": key,
         "APCA-API-SECRET-KEY": secret,
-    })
+    }, limit=limit)
 
 
 def _start_worker(name, target, args):

@@ -6,7 +6,7 @@ from core.config import KALSHI_ENV, BASE_URL
 from core.analytics import market_row, evaluate
 from core.storage import (init, log_scan, add_proposal, decide, get_proposals,
                           get_scans, get_market_snapshot, get_collector_status,
-                          get_multivariate_market_snapshot)
+                          get_multivariate_market_snapshot, get_stream_status)
 from core.collector import start_collector, request_refresh
 from core.automation import start_automation
 from core.discord_alerts import notify
@@ -17,6 +17,7 @@ from core.storage import (save_ai_research, get_ai_research, get_ai_usage_summar
 from core.prediction_resolver import resolve_pending_predictions
 from core.kalshi import KalshiClient
 from core.stock_scanner import start_stock_scanner
+from core.market_streams import start_market_streams
 from core.storage import get_stock_snapshot
 from core.equity_research import run_equity_research_scan, parse_portfolio_positions
 from core.equity_outcomes import (sync_equity_event_predictions,
@@ -33,6 +34,7 @@ init()
 start_collector()
 start_automation()
 start_stock_scanner()
+start_market_streams()
 st.title("Kalshi Market Intelligence")
 st.caption("Market research and paper-trade approval dashboard · No live orders are submitted")
 

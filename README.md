@@ -30,6 +30,10 @@ The web service can run two optional read-only Alpaca WebSocket workers when `AL
 
 Latest stream events and connection health are persisted to SQLite. Reconnects use bounded exponential backoff. Existing REST collectors and snapshots remain the fallback; a stream outage does not disable market research. The streams are read-only and contain no order-submission code. Actual event-contract availability depends on the Alpaca account's market-data entitlements and symbol limits. The worker runs in the Render web-service process and therefore restarts with that service.
 
+## Event probability calibration
+
+For settled binary event-contract forecasts, the audit dashboard groups AI YES probabilities into 20-percentage-point bands and compares the average forecast probability with the observed YES settlement rate. This is a historical calibration diagnostic, not a guarantee about an individual contract. Small sample counts should be treated cautiously. Directional accuracy is calculated across all resolved saved event forecasts; the recent forecast table remains limited to the latest 100 rows.
+
 ## Stock recommendation validation
 
 Saved BUY recommendations are queued for 5-, 20-, and 60-trading-session forward-return observations. The resolver uses Alpaca IEX daily bars and the entry quote captured when the research scan was saved. It measures market-price movement only; it is not a fill simulation and excludes commissions, spread, slippage, dividends, and taxes. Observations are displayed in the Equity Research History & Audit section and can be refreshed manually. The resolver is read-only and does not place orders.

@@ -609,3 +609,65 @@ def get_equity_research_performance(limit=100):
     return {"scans": scans, "signals": signals, "total_signals": int(totals["total"] or 0),
             "stocks": int(totals["stocks"] or 0), "perps": int(totals["perps"] or 0),
             "events": int(totals["events"] or 0)}
+
+
+def save_stream_status(feed, status):
+    """Persist connection health without storing credentials or raw headers."""
+    payload = json.dumps(status or {}, separators=(",", ":"), ensure_ascii=False)
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS market_stream_status(
+            feed TEXT PRIMARY KEY, updated_at TEXT NOT NULL, payload TEXT NOT NULL)""")
+        conn.execute("""INSERT INTO market_stream_status(feed,updated_at,payload)
+            VALUES(?,?,?) ON CONFLICT(feed) DO UPDATE SET
+            updated_at=excluded.updated_at,payload=excluded.payload""",
+            (str(feed), datetime.now(timezone.utc).isoformat(), payload))
+
+
+def get_stream_status():
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS market_stream_status(
+            feed TEXT PRIMARY KEY, updated_at TEXT NOT NULL, payload TEXT NOT NULL)""")
+        rows = conn.execute("SELECT feed,payload FROM market_stream_status ORDER BY feed").fetchall()
+    result = {}
+    for row in rows:
+        try:
+            result[row["feed"]] = json.loads(row["payload"])
+        except (ValueError, TypeError):
+            result[row["feed"]] = {"state": "error", "message": "Invalid saved stream status."}
+    return result
+
+
+def save_stream_message(feed, symbol, message_type, payload):
+    """Upsert the latest read-only stream event per feed/symbol/message type."""
+    encoded = json.dumps(payload or {}, separators=(",", ":"), ensure_ascii=False)
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS market_stream_latest(
+            feed TEXT NOT NULL, symbol TEXT NOT NULL, message_type TEXT NOT NULL,
+            event_at TEXT, received_at TEXT NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(feed,symbol,message_type))""")
+        conn.execute("""INSERT INTO market_stream_latest(
+            feed,symbol,message_type,event_at,received_at,payload)
+            VALUES(?,?,?,?,?,?) ON CONFLICT(feed,symbol,message_type) DO UPDATE SET
+            event_at=excluded.event_at,received_at=excluded.received_at,payload=excluded.payload""",
+            (str(feed), str(symbol), str(message_type), payload.get("t"),
+             datetime.now(timezone.utc).isoformat(), encoded))
+
+
+def get_latest_stream_messages(feed, limit=100):
+    with db() as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS market_stream_latest(
+            feed TEXT NOT NULL, symbol TEXT NOT NULL, message_type TEXT NOT NULL,
+            event_at TEXT, received_at TEXT NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(feed,symbol,message_type))""")
+        rows = conn.execute("""SELECT symbol,message_type,event_at,received_at,payload
+            FROM market_stream_latest WHERE feed=? ORDER BY received_at DESC LIMIT ?""",
+            (str(feed), max(1, int(limit)))).fetchall()
+    result = []
+    for row in rows:
+        item = dict(row)
+        try:
+            item["data"] = json.loads(item.pop("payload"))
+        except (ValueError, TypeError):
+            item["data"] = {}
+        result.append(item)
+    return result

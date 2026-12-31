@@ -22,6 +22,14 @@ A Streamlit market-research dashboard with a conservative public-data collector 
 ## Read-only stock scanner
 
 The dashboard builds a large-cap stock universe from two independent public sources: State Street's daily SPY holdings workbook (an S&P 500 proxy) and BlackRock's iShares Nasdaq 100 ETF (IQQ) daily holdings CSV (a Nasdaq-100 proxy). These are ETF holdings, not guaranteed exact index constituents. Each source refreshes independently and is cached in memory: SPY for up to 24 hours, iShares IQQ for up to 6 hours. If one source is unreachable, the scanner continues using the last cached list or the other successful source; failed sources are retried after a 10-minute cooldown. Add `ALPACA_API_KEY` and `ALPACA_API_SECRET` as Render environment variables to enable prices. Alpaca supplies read-only stock snapshots approximately every 60 seconds. The scanner uses Alpaca's IEX feed; this is a single-exchange feed, not consolidated all-exchange SIP coverage. It uses batched REST snapshots, stores the latest successful snapshot in persistent SQLite, and does not submit stock orders.
+## Live market streams
+
+The web service can run two optional read-only Alpaca WebSocket workers when `ALPACA_API_KEY` and `ALPACA_API_SECRET` are configured:
+- IEX stock minute bars for up to 30 of the most active saved SPY/Nasdaq-100 proxy constituents (the REST scanner continues covering the full universe).
+- Kalshi event-contract trades and top-of-book quotes through Alpaca's event-contract stream. The worker requests active contract reference data and subscribes to a bounded set (100 symbols by default, configurable up to 500). Stock streaming defaults to 30 symbols to stay within the standard Alpaca equity WebSocket subscription allowance; the REST scanner still covers the full constituent list.
+
+Latest stream events and connection health are persisted to SQLite. Reconnects use bounded exponential backoff. Existing REST collectors and snapshots remain the fallback; a stream outage does not disable market research. The streams are read-only and contain no order-submission code. Actual event-contract availability depends on the Alpaca account's market-data entitlements and symbol limits. The worker runs in the Render web-service process and therefore restarts with that service.
+
 ## Deploy on Render
 The included `render.yaml` configures a Docker web service and a 1 GB persistent disk mounted at `/app/data`. The database path is `/app/data/kalshi_intelligence.db`. The service is configured for production public market data (`KALSHI_ENV=prod`). Keep the persistent disk attached when deploying updates; deleting or replacing it can remove saved proposals and snapshots.
 

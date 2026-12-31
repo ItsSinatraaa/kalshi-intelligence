@@ -66,9 +66,9 @@ class EquityEventOutcomeTests(unittest.TestCase):
         self.assertEqual(result["resolved"], 3)
         performance = get_equity_event_performance()
         buckets = {row["AI YES likelihood range"]: row for row in performance["calibration_buckets"]}
-        self.assertEqual(buckets["0%–20%"]["Forecast count"], 1)
-        self.assertEqual(buckets["0%–20%"]["Actual YES rate"], 0.0)
-        self.assertEqual(buckets["60%–80%"]["Forecast count"], 1)
+        self.assertEqual(buckets["20%–40%"]["Forecast count"], 1)
+        self.assertEqual(buckets["20%–40%"]["Actual YES rate"], 0.0)
+        self.assertEqual(buckets["80%–100%"]["Forecast count"], 1)
         self.assertEqual(buckets["60%–80%"]["Actual YES rate"], 1.0)
         self.assertEqual(performance["directional_accuracy"], 1.0)
 

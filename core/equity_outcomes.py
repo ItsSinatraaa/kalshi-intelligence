@@ -113,19 +113,21 @@ def get_equity_event_performance():
         or (row["predicted_yes"] < 0.5 and row["outcome"] == "NO")
         for row in resolved_rows
     )
+    # Use integer percentage points so exact boundaries (20%, 40%, etc.)
+    # consistently enter the bucket beginning at that boundary.
+    bucket_members = [[] for _ in range(5)]
+    for row in resolved_rows:
+        probability_percent = round(float(row["predicted_yes"]) * 100)
+        bucket_index = min(max(probability_percent // 20, 0), 4)
+        bucket_members[bucket_index].append(row)
     buckets = []
-    for index in range(5):
-        lower = index * 0.2
-        upper = (index + 1) * 0.2
-        members = [
-            row for row in resolved_rows
-            if lower <= float(row["predicted_yes"]) < upper
-            or (index == 4 and float(row["predicted_yes"]) == 1.0)
-        ]
+    for index, members in enumerate(bucket_members):
+        lower = index * 20
+        upper = (index + 1) * 20
         if members:
             observed_yes = sum(row["outcome"] == "YES" for row in members) / len(members)
             buckets.append({
-                "AI YES likelihood range": f"{lower:.0%}–{upper:.0%}",
+                "AI YES likelihood range": f"{lower}%–{upper}%",
                 "Forecast count": len(members),
                 "Average AI YES likelihood": sum(float(row["predicted_yes"]) for row in members) / len(members),
                 "Actual YES rate": observed_yes,

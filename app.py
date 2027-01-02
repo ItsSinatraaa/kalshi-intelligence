@@ -22,6 +22,8 @@ from core.storage import get_stock_snapshot
 from core.equity_research import run_equity_research_scan, parse_portfolio_positions
 from core.equity_outcomes import (sync_equity_event_predictions,
     resolve_equity_event_predictions, get_equity_event_performance)
+from core.stock_forward_outcomes import (sync_stock_forward_outcomes,
+    resolve_stock_forward_outcomes, get_stock_forward_performance)
 
 STARTING_BANKROLL = 50.00
 MONTHLY_TRADING_CONTRIBUTION = 25.00
@@ -410,6 +412,27 @@ st.metric("Event directional accuracy (50% threshold)",
 if event_performance["forecasts"]:
     event_forecast_df = pd.DataFrame(event_performance["forecasts"])
     st.dataframe(event_forecast_df, use_container_width=True, hide_index=True)
+
+st.markdown("**Stock recommendation forward-return tracking**")
+st.caption("BUY recommendations are measured against the saved entry quote at the 5th, 20th and 60th completed trading-session close after the signal date. Returns are observational, not simulated fills; fees and slippage are not included.")
+if st.button("Refresh stock forward returns"):
+    with st.spinner("Checking Alpaca daily bars for mature stock recommendations..."):
+        try:
+            queued = sync_stock_forward_outcomes()
+            update = resolve_stock_forward_outcomes(max_symbols=50)
+            st.success(
+                f"New horizon records queued: {queued} · symbols checked: "
+                f"{update['symbols_checked']} · outcomes resolved: {update['resolved']} · "
+                f"errors: {update['errors']}."
+            )
+        except Exception as exc:
+            st.error(f"Stock outcome refresh failed: {exc}")
+stock_performance = get_stock_forward_performance()
+if stock_performance["horizons"]:
+    st.dataframe(pd.DataFrame(stock_performance["horizons"]), use_container_width=True, hide_index=True)
+if stock_performance["recent"]:
+    st.markdown("**Recent stock outcome observations**")
+    st.dataframe(pd.DataFrame(stock_performance["recent"]), use_container_width=True, hide_index=True)
 
 st.divider()
 st.subheader("Hybrid AI research")

@@ -467,9 +467,11 @@ if screened:
     chosen_research = st.selectbox(
         "Research a shortlisted market",
         shortlist,
-        format_func=lambda x: f'{x["ticker"]} · score {x["screen_score"]:.2f} · {x["title"][:85]}',
+        format_func=lambda x: f'{x["ticker"]} · {x["title"][:100]}',
+        help="No probability is shown until AI research has assessed the selected contract.",
         key="ai_research_market",
     )
+    st.caption("Markets are ordered by screening priority. A YES likelihood percentage is only shown after the AI has researched that specific contract.")
     event_details = None
     event_ticker = chosen_research.get("event_ticker")
     if event_ticker:
@@ -503,19 +505,31 @@ if screened:
     latest_research = st.session_state.get("latest_ai_research")
     if latest_research:
         assessment = latest_research.get("assessment", {})
-        st.markdown(f'**Latest result: {assessment.get("decision", "PASS")} · Confidence: {assessment.get("confidence", "LOW")}**')
         fair_yes = assessment.get("fair_yes")
-        st.write(f'AI estimated YES probability: {fair_yes:.1%}' if fair_yes is not None else "AI probability: unavailable; PASS.")
-        st.write(assessment.get("summary", "No summary returned."))
-        for heading, key in [("Supporting facts", "supporting_facts"), ("Counterarguments", "counterarguments"), ("Uncertainties", "uncertainties"), ("Resolution risks", "resolution_risks")]:
-            values = assessment.get(key) or assessment.get("uncertainties" if key == "uncertainties" else key) or []
-            if values:
-                st.markdown(f"**{heading}**")
-                for value in values:
-                    st.write(f"• {value}")
-        st.markdown("**Evidence sources**")
-        for source in latest_research.get("evidence", []):
-            st.markdown(f'- [{source.get("title") or source.get("url")}]({source.get("url")})')
+        decision = assessment.get("decision", "PASS")
+        confidence = assessment.get("confidence", "LOW")
+        market_yes = latest_research.get("screen", {}).get("midpoint")
+        st.markdown(f"**AI assessment: {decision} · {confidence} confidence**")
+        if fair_yes is not None:
+            ai_yes = float(fair_yes)
+            ai_no = 1.0 - ai_yes
+            st.metric("AI likelihood of YES", f"{ai_yes:.0%}", f"{ai_no:.0%} likelihood of NO")
+            if market_yes is not None:
+                difference_pp = (ai_yes - float(market_yes)) * 100
+                st.caption(f"Market midpoint: {float(market_yes):.0%} YES · AI estimate is {difference_pp:+.1f} percentage points versus the market.")
+            st.write(assessment.get("summary", "No short explanation returned."))
+        else:
+            st.info("No usable AI probability. The system passed on this market because the evidence or resolution details were insufficient.")
+        with st.expander("Why the AI reached this assessment", expanded=False):
+            for heading, key in [("Supporting facts", "supporting_facts"), ("Counterarguments", "counterarguments"), ("Uncertainties", "uncertainties"), ("Resolution risks", "resolution_risks")]:
+                values = assessment.get(key) or []
+                if values:
+                    st.markdown(f"**{heading}**")
+                    for value in values:
+                        st.write(f"• {value}")
+        with st.expander("Research sources", expanded=False):
+            for source in latest_research.get("evidence", []):
+                st.markdown(f'- [{source.get("title") or source.get("url")}]({source.get("url")})')
 else:
     st.info("No markets currently meet the screening thresholds. Adjust minimum volume or maximum spread in the sidebar if appropriate.")
 history = get_ai_research(10)

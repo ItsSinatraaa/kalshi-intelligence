@@ -30,6 +30,10 @@ The web service can run two optional read-only Alpaca WebSocket workers when `AL
 
 Latest stream events and connection health are persisted to SQLite. Reconnects use bounded exponential backoff. Existing REST collectors and snapshots remain the fallback; a stream outage does not disable market research. The streams are read-only and contain no order-submission code. Actual event-contract availability depends on the Alpaca account's market-data entitlements and symbol limits. The worker runs in the Render web-service process and therefore restarts with that service.
 
+## Stock recommendation validation
+
+Saved BUY recommendations are queued for 5-, 20-, and 60-trading-session forward-return observations. The resolver uses Alpaca IEX daily bars and the entry quote captured when the research scan was saved. It measures market-price movement only; it is not a fill simulation and excludes commissions, spread, slippage, dividends, and taxes. Observations are displayed in the Equity Research History & Audit section and can be refreshed manually. The resolver is read-only and does not place orders.
+
 ## Deploy on Render
 The included `render.yaml` configures a Docker web service and a 1 GB persistent disk mounted at `/app/data`. The database path is `/app/data/kalshi_intelligence.db`. The service is configured for production public market data (`KALSHI_ENV=prod`). Keep the persistent disk attached when deploying updates; deleting or replacing it can remove saved proposals and snapshots.
 

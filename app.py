@@ -409,6 +409,13 @@ e4.metric("Mean Brier score", f"{event_performance['mean_brier']:.3f}" if event_
 event_accuracy = event_performance["directional_accuracy"]
 st.metric("Event directional accuracy (50% threshold)",
           f"{event_accuracy:.1%}" if event_accuracy is not None else "Not available")
+if event_performance.get("calibration_buckets"):
+    st.markdown("**How well AI likelihood percentages match actual YES outcomes**")
+    st.caption("Each row groups settled forecasts by the probability the AI assigned to YES. If forecasts labeled around 60% YES are well calibrated, roughly 60% of those contracts should eventually settle YES. Small samples can vary substantially.")
+    calibration_df = pd.DataFrame(event_performance["calibration_buckets"])
+    calibration_df["Average AI YES likelihood"] = calibration_df["Average AI YES likelihood"].map(lambda value: f"{value:.1%}")
+    calibration_df["Actual YES rate"] = calibration_df["Actual YES rate"].map(lambda value: f"{value:.1%}")
+    st.dataframe(calibration_df, use_container_width=True, hide_index=True)
 if event_performance["forecasts"]:
     event_forecast_df = pd.DataFrame(event_performance["forecasts"])
     st.dataframe(event_forecast_df, use_container_width=True, hide_index=True)

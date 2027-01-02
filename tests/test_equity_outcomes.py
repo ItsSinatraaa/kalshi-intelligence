@@ -46,6 +46,32 @@ class EquityEventOutcomeTests(unittest.TestCase):
         self.assertEqual(performance["total"], 1)
         self.assertEqual(performance["outstanding"], 1)
 
+    def test_calibration_groups_resolved_forecasts_by_ai_yes_likelihood(self):
+        self._save_event_signal(ticker="KX-HIGH", probability=0.8)
+        self._save_event_signal(ticker="KX-LOW", probability=0.2, side="NO")
+        self._save_event_signal(ticker="KX-MID", probability=0.6)
+        sync_equity_event_predictions()
+
+        outcomes = {"KX-HIGH": "YES", "KX-LOW": "NO", "KX-MID": "YES"}
+
+        class FakeClient:
+            def get_market(self, ticker):
+                return {"status": "settled", "result": outcomes[ticker]}
+
+            def close(self):
+                pass
+
+        with patch("core.equity_outcomes.KalshiClient", return_value=FakeClient()):
+            result = resolve_equity_event_predictions(max_markets=10)
+        self.assertEqual(result["resolved"], 3)
+        performance = get_equity_event_performance()
+        buckets = {row["AI YES likelihood range"]: row for row in performance["calibration_buckets"]}
+        self.assertEqual(buckets["20%–40%"]["Forecast count"], 1)
+        self.assertEqual(buckets["20%–40%"]["Actual YES rate"], 0.0)
+        self.assertEqual(buckets["80%–100%"]["Forecast count"], 1)
+        self.assertEqual(buckets["60%–80%"]["Actual YES rate"], 1.0)
+        self.assertEqual(performance["directional_accuracy"], 1.0)
+
     def test_official_settlement_is_scored_with_brier(self):
         self._save_event_signal(probability=0.8)
         sync_equity_event_predictions()

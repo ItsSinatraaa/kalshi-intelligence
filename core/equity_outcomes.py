@@ -100,16 +100,38 @@ def get_equity_event_performance():
             "SELECT predicted_at,ticker,side,predicted_yes,confidence,outcome,resolved_at,brier_score "
             "FROM equity_event_predictions ORDER BY id DESC LIMIT 100"
         ).fetchall()]
+        resolved_rows = [dict(row) for row in conn.execute(
+            "SELECT predicted_yes,outcome FROM equity_event_predictions "
+            "WHERE outcome IN ('YES','NO')"
+        ).fetchall()]
         groups = [dict(row) for row in conn.execute("""SELECT confidence,
             COUNT(*) AS resolved_count,AVG(brier_score) AS mean_brier
             FROM equity_event_predictions WHERE outcome IN ('YES','NO')
             GROUP BY confidence ORDER BY confidence""").fetchall()]
-    resolved_rows = [row for row in rows if row["outcome"] in {"YES", "NO"}]
     correct = sum(
         (row["predicted_yes"] >= 0.5 and row["outcome"] == "YES")
         or (row["predicted_yes"] < 0.5 and row["outcome"] == "NO")
         for row in resolved_rows
     )
+    # Use integer percentage points so exact boundaries (20%, 40%, etc.)
+    # consistently enter the bucket beginning at that boundary.
+    bucket_members = [[] for _ in range(5)]
+    for row in resolved_rows:
+        probability_percent = round(float(row["predicted_yes"]) * 100)
+        bucket_index = min(max(probability_percent // 20, 0), 4)
+        bucket_members[bucket_index].append(row)
+    buckets = []
+    for index, members in enumerate(bucket_members):
+        lower = index * 20
+        upper = (index + 1) * 20
+        if members:
+            observed_yes = sum(row["outcome"] == "YES" for row in members) / len(members)
+            buckets.append({
+                "AI YES likelihood range": f"{lower}%–{upper}%",
+                "Forecast count": len(members),
+                "Average AI YES likelihood": sum(float(row["predicted_yes"]) for row in members) / len(members),
+                "Actual YES rate": observed_yes,
+            })
     return {
         "total": int(totals["total"] or 0),
         "resolved": int(totals["resolved"] or 0),
@@ -117,5 +139,6 @@ def get_equity_event_performance():
         "mean_brier": totals["mean_brier"],
         "directional_accuracy": correct / len(resolved_rows) if resolved_rows else None,
         "confidence_groups": groups,
+        "calibration_buckets": buckets,
         "forecasts": rows,
     }
